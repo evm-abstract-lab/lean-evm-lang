@@ -65,6 +65,10 @@ private def literalText : Scalar → String
   | .sint v => "int256(" ++ toString v.toSignedNat ++ ")"
   | .boolean b => toString b
   | .bytes xs => "hex\"" ++ String.ofList (hexChars xs) ++ "\""
+  -- Reserved in this older dialect. Its parser rejects the newer literals.
+  | .length n => "length(" ++ n.repr ++ ")"
+  | .reply ok data =>
+    "reply_literal(" ++ toString ok ++ ", hex\"" ++ String.ofList (hexChars data) ++ "\")"
   | .unit => "()"
 
 private def infixText (a op b : String) := "(" ++ a ++ " " ++ op ++ " " ++ b ++ ")"

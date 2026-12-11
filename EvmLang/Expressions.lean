@@ -18,13 +18,15 @@ inductive Op where
   deriving Repr, DecidableEq
 
 inductive Kind where
-  | number | boolean | bytes | unit
+  | number | boolean | bytes | length | reply | unit
   deriving Repr, DecidableEq, BEq
 
 def ScalarKind : Scalar → Kind
   | .uint _ | .sint _ => .number
   | .boolean _ => .boolean
   | .bytes _ => .bytes
+  | .length _ => .length
+  | .reply .. => .reply
   | .unit => .unit
 
 def fieldKind : Field → Kind

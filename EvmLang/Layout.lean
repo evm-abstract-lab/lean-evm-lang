@@ -12,6 +12,11 @@ inductive Scalar where
   | sint (n : UInt256)
   | boolean (b : Bool)
   | bytes (xs : Octets)
+  /-- Exact byte length. Conversion back to an EVM operand needs a fit check. -/
+  | length (n : Nat)
+  /-- Immutable outcome of a completed interaction. Capturing this pair
+      neither reexecutes the call nor copies the current return buffer. -/
+  | reply (success : Bool) (data : Octets)
   | unit
   deriving Repr, DecidableEq
 
