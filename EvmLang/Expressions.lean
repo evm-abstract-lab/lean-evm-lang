@@ -123,6 +123,11 @@ private def single {α : Type} : List α → Option α
   | [v] => some v
   | _ => none
 
+-- Traversing the expression and its argument list with explicit structural
+-- recursion keeps concrete evaluations reducible by Lean's kernel. Nested
+-- mapM would instead elaborate to a well-founded accessibility proof.
+mutual
+
 /-- Static scope and kind checking visits both arms. A branch with a missing
     name or malformed bit layout is invalid even if it would never execute. -/
 def Expr.infer (scope : Scope Kind) : Expr → Option (List Kind)
@@ -144,9 +149,19 @@ def Expr.infer (scope : Scope Kind) : Expr → Option (List Kind)
     return [.boolean]
   | .call op args => do
     let (input, output) ← op.signature
-    let kinds ← args.mapM fun expr => do single (← expr.infer scope)
+    let kinds ← inferArgs scope args
     guard (input == kinds)
     return output
+termination_by structural e => e
+
+private def inferArgs (scope : Scope Kind) : List Expr → Option (List Kind)
+  | [] => some []
+  | expr::rest => do
+    let kind ← single (← expr.infer scope)
+    return kind :: (← inferArgs scope rest)
+termination_by structural args => args
+
+end
 
 /-- The optional tool budget bounds materialized bytes across the complete
     value computation. It is independent of the EVM's entry gas, arithmetic,
@@ -172,6 +187,8 @@ private def allocation (op : Op) (vs : List Scalar) : Nat :=
 private def liftValue {α : Type} (value : Option α) : Meter α :=
   fun state => value.map (·, state)
 
+mutual
+
 /-- Evaluate both strict operands left-to-right. A short-circuited operand
     creates no values and consumes no compiler materialization budget. -/
 private def Expr.evalM (scope : Scope Scalar) : Expr → Meter (List Scalar)
@@ -193,9 +210,19 @@ private def Expr.evalM (scope : Scope Scalar) : Expr → Meter (List Scalar)
     let [.boolean test] ← a.evalM scope | liftValue none
     if test then pure [.boolean true] else b.evalM scope
   | .call op args => do
-    let vs ← args.mapM fun expr => do liftValue (single (← expr.evalM scope))
+    let vs ← evalArgs scope args
     reserve (allocation op vs)
     liftValue (op.eval vs)
+termination_by structural e => e
+
+private def evalArgs (scope : Scope Scalar) : List Expr → Meter (List Scalar)
+  | [] => pure []
+  | expr::rest => do
+    let v ← liftValue (single (← expr.evalM scope))
+    return v :: (← evalArgs scope rest)
+termination_by structural args => args
+
+end
 
 /-- The reference evaluator has no artificial length bound. Use
     `Pure.parseWhole` for externally supplied expression documents. -/

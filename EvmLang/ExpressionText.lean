@@ -15,13 +15,25 @@ private def fieldText : Field → String
   | .fixed n => "bytes" ++ n.repr
   | .tail => "bytes"
 
+-- Read canonical decimal digits directly on lists. Like splitting on LF
+-- below, this remains reducible in a kernel replay of the supplied text.
+private def decimal (s : String) : Option Nat := do
+  let chars := s.toList
+  guard (!chars.isEmpty && chars.all Char.isDigit)
+  return chars.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0
+
+private def signedDecimal (s : String) : Option Int := do
+  match s.toList with
+  | '-'::cs => return -Int.ofNat (← decimal (String.ofList cs))
+  | _ => return Int.ofNat (← decimal s)
+
 private def asField (s : String) : Option Field := do
   if s == "bool" then return .boolean
   if s == "address" then return .address
   if s == "bytes" then return .tail
-  if s.startsWith "uint" then return .uint (← (s.drop 4).toString.toNat?)
-  if s.startsWith "int" then return .sint (← (s.drop 3).toString.toNat?)
-  if s.startsWith "bytes" then return .fixed (← (s.drop 5).toString.toNat?)
+  if s.startsWith "uint" then return .uint (← decimal (s.drop 4).toString)
+  if s.startsWith "int" then return .sint (← decimal (s.drop 3).toString)
+  if s.startsWith "bytes" then return .fixed (← decimal (s.drop 5).toString)
   none
 
 private def layout (fields : List Field) : String :=
@@ -57,6 +69,8 @@ private def literalText : Scalar → String
 
 private def infixText (a op b : String) := "(" ++ a ++ " " ++ op ++ " " ++ b ++ ")"
 
+mutual
+
 def Expr.pretty : Expr → String
   | .literal v => literalText v
   | .localVar name => bindingName name
@@ -68,10 +82,18 @@ def Expr.pretty : Expr → String
   | .andThen a b => infixText a.pretty "&&" b.pretty
   | .orElse a b => infixText a.pretty "||" b.pretty
   | .call op args =>
-    let names := args.map Expr.pretty
+    let names := prettyArgs args
     match binaryOps.find? (fun pair => decide (pair.2 = op)), names with
     | some (symbol, _), [a,b] => infixText a symbol b
     | _, _ => opName op ++ "(" ++ String.intercalate ", " names ++ ")"
+termination_by structural e => e
+
+private def prettyArgs : List Expr → List String
+  | [] => []
+  | expr::rest => expr.pretty :: prettyArgs rest
+termination_by structural args => args
+
+end
 
 def Document.pretty (d : Document) : String :=
   let costs := d.charges.map (fun n => "charge " ++ n.repr)
@@ -118,7 +140,7 @@ private def atom {α : Type} (readValue : String → Option α) : Parser α := f
 
 private def variableName (s : String) : Option Nat := do
   guard (s.startsWith "x")
-  (s.drop 1).toString.toNat?
+  decimal (s.drop 1).toString
 
 private def binder (s : String) : Option (Option Nat) :=
   if s == "_" then some none else some <$> variableName s
@@ -142,7 +164,7 @@ private def parseAtom (s : String) : Option Expr := do
     let bs ← parseHexChars (((s.drop 4).dropEnd 1).toString.toList)
     return .literal (.bytes bs)
   if let some n := variableName s then return .localVar n
-  let n ← s.toNat?
+  let n ← decimal s
   guard (n < UInt256.size)
   return .literal (.uint (UInt256.ofNat n))
 
@@ -181,7 +203,7 @@ private def expression : Nat → Parser Expr
       parseInfix parse tokens
     | "int256" =>
       let n::xs ← expect "(" tokens | none
-      let value ← n.toInt?
+      let value ← signedDecimal n
       guard (-(2^255 : Int) ≤ value && value < (2^255 : Int))
       return (.literal (.sint (UInt256.ofSignedInt value)), ← expect ")" xs)
     | _ =>
@@ -197,12 +219,12 @@ private def rows : List String → Option Document
     match tokenize row with
     | ["charge", n] =>
       let tail ← rows rest
-      return {tail with charges := (← n.toNat?) :: tail.charges}
+      return {tail with charges := (← decimal n) :: tail.charges}
     | keyword::"gas"::cost::tokens =>
       guard (rest.isEmpty && (keyword == "return" || keyword == "revert"))
       guard (tokens.length ≤ 2048)
       let (result, []) ← expression (min 128 (tokens.length+1)) tokens | none
-      return ⟨[], ← cost.toNat?, keyword == "revert", result⟩
+      return ⟨[], ← decimal cost, keyword == "revert", result⟩
     | _ => none
 
 /-- Resource limits of the front-end tool. A rejected input has no
@@ -211,7 +233,7 @@ def materializationBudget : Nat := 65536
 
 private def readDocument (text : String) : Option Document := do
   guard (text.utf8ByteSize ≤ 262144)
-  let h::tail := text.splitOn "\n" | none
+  let h::tail := (text.toList.splitOn '\n').map String.ofList | none
   guard (h == header && tail.length ≤ 4097)
   let doc ← rows tail
   guard (doc.pretty == text)
