@@ -37,7 +37,7 @@ private def runSample (d : Document) (gas : Nat) (calldata : Octets) : IO UInt32
 def main (args : List String) : IO UInt32 := do
   let text ← (← IO.getStdin).readToEnd
   let some d := High.parseWhole text | do
-    IO.eprintln "Rejected. Expected canonical evm-lang/3 Osaka text with valid scopes and types, no trailing LF."
+    IO.eprintln "Rejected. Expected canonical evm-lang Osaka text with valid scopes and types, no trailing LF."
     return 1
   match args with
   | ["check"] =>
