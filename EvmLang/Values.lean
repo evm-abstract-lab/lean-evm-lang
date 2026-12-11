@@ -1,4 +1,4 @@
-import EvmLang.ExpressionText
+import EvmLang.Primitives
 import EvmSemantics.Crypto.Keccak256
 
 /-!

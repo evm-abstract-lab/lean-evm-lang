@@ -1,4 +1,4 @@
-import EvmLang.Syntax
+import Std
 
 namespace EvmLang
 
@@ -18,7 +18,7 @@ def clamped (xs : Octets) (offset count : Nat) : Octets :=
   (xs.drop offset).take count
 
 def padded (xs : Octets) (offset count : Nat) : Octets :=
-  (Bytes.padded xs offset count).eval
+  (List.range count).map fun i => xs[offset+i]?.getD 0
 
 /-- A failed precondition rejects a proposed expression during elaboration.
     It does not add a revert branch to the represented contract. -/
@@ -38,7 +38,7 @@ def replace (xs : Octets) (offset : Nat) (value : Octets) : Option Octets :=
 
 @[simp] theorem padded_length (xs : Octets) (offset count : Nat) :
     (padded xs offset count).length = count := by
-  simp [padded, Bytes.eval]
+  simp [padded]
 
 theorem strict_exact {xs result : Octets} {offset count : Nat}
     (h : strict xs offset count = some result) :
