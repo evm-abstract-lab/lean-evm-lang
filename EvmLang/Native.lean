@@ -1,5 +1,5 @@
 import EvmLang.Events
-import EvmLang.Expressions
+import EvmLang.Primitives
 
 /-!
 Osaka primitives for the structured language. The current frame never

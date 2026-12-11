@@ -11,7 +11,7 @@ All positions below count UTF-8 bytes, with an exclusive upper bound.
 namespace EvmLang.High
 open EvmSemantics
 
-def header := "evm-lang/3 osaka message"
+def header := "evm-lang osaka message"
 
 private def localName (n : Nat) := "x" ++ n.repr
 private def funName (n : Nat) := "f" ++ n.repr
@@ -478,7 +478,7 @@ private def declarations : Nat → Parser (List Func)
 
 private def decode (text : String) : Option Document := do
   guard (text.utf8ByteSize ≤ 1048576)
-  let "evm-lang/3"::"osaka"::"message"::rest := tokenize text | none
+  let "evm-lang"::"osaka"::"message"::rest := tokenize text | none
   guard (rest.length ≤ 65536)
   let (code, start) ← match rest with
     | "@code"::"("::s::")"::tail => some (← readHex s, tail)

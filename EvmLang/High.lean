@@ -1,4 +1,4 @@
-import EvmLang.ExpressionText
+import EvmLang.Primitives
 
 /-!
 The structured message language. Node labels, variable names and function names

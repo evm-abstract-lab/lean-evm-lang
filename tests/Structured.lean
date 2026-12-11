@@ -36,6 +36,6 @@ private def env : Input := {
 #guard (High.parseWhole (High.header ++ "\nreturn slice(hex\"01\", 2, 0)")).any
   (fun d => decide ((d.run env 50).status = .stuck))
 
-example : High.parseWhole "evm-lang/3 osaka message\n@gas(2, 2, 0) stop" =
+example : High.parseWhole "evm-lang osaka message\n@gas(2, 2, 0) stop" =
     some ⟨[],.meter [.fixed 2,.fixed 2,.fixed 0] (.apply "stop" [] []),[]⟩ := by
   decide +kernel

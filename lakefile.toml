@@ -17,4 +17,4 @@ name = "EvmLang"
 
 [[lean_lib]]
 name = "LanguageTests"
-roots = ["tests.ExpressionText", "tests.Codec", "tests.Native", "tests.Values", "tests.Execution", "tests.Structured"]
+roots = ["tests.Codec", "tests.Native", "tests.Values", "tests.Execution", "tests.Structured"]

@@ -1,6 +1,6 @@
 # Structured Osaka message language
 
-Version 3 describes one message execution, including nested calls. The main
+A document describes one message execution, including nested calls. The main
 expression starts immediately after any function declarations. The interpreter
 takes an explicit execution environment, account map, accrued substate and
 natural-number gas budget. The pinned model dispatches an active precompile
@@ -12,7 +12,7 @@ The formal text for hashing 32 zero bytes can carry an ordered fee plan
 on the return expression.
 
 ```text
-evm-lang/3 osaka message
+evm-lang osaka message
 @gas(3, 2, memory(30, 0, 32, 6), 2, 3, 3, 2, 0) return evm.keccak256(bytes.zeros(32))
 ```
 
@@ -47,7 +47,7 @@ decompiler or input bytecode.
 
 ## File grammar
 
-- Begin with `evm-lang/3 osaka message` and a single LF. An optional
+- Begin with `evm-lang osaka message` and a single LF. An optional
   `@code(hex"…")` line supplies explicit code **as data**, for example to
   `evm.codesize()` and `evm.codecopy(...)`. Its default is empty. The main
   expression is never dispatched by looking up an opcode in that field.
@@ -79,7 +79,7 @@ Signed division, comparison and shifts use explicit `evm.sdiv`, `evm.slt`,
 `unit` has the single value `()`. `never` denotes no normal result.
 
 ```text
-evm-lang/3 osaka message
+evm-lang osaka message
 fn f0(x0: uint256, x1: bytes) -> bytes {
     build_bytes x2 = x1 {
         for x3 in 0..<x0 {
@@ -97,7 +97,7 @@ the result is `hex"aabb000102"`. An earlier binding retains its own snapshot.
 The following program illustrates a value-producing loop and lexical mutation.
 
 ```text
-evm-lang/3 osaka message
+evm-lang osaka message
 mut x0 = 0;
 let x1 = loop -> uint256 {
     if (x0 == 3) {
@@ -132,7 +132,7 @@ return pack_bytes<uint8>(x1)
 ## Data and effects
 
 ```text
-evm-lang/3 osaka message
+evm-lang osaka message
 let x0 = slot.mapping(2, evm.caller());
 let x1 = evm.sload(x0);
 let (x2, _, x3) = unpack_bits<uint112, uint112, uint32>(x1);
@@ -153,7 +153,7 @@ one bit. Byte layouts use big-endian numeric fields in whole bytes,
 bounds checks and writes remain explicit.
 
 ```text
-evm-lang/3 osaka message
+evm-lang osaka message
 let x0 = (hex"a9059cbb" ++ abi.encode<address, uint256>(evm.caller(), 1));
 let (x1, x2) = evm.call(2300, 42, 0, x0);
 if x1 {
