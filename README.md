@@ -1,6 +1,46 @@
 # Lean EVM Lang
 
-A typed language for independently executable decompiler text. Version 1 describes a single Osaka message frame with ordered gas checkpoints, a normal stop, or a return/revert of immutable bytes. This package depends on the pinned EVM model for the public entry/precompile configuration. It has no decompiler or HIR dependency.
+A typed language for independently executable EVM message programs. The
+[structured language reference](LANG.md) describes the current format,
+including bindings, loops, byte builders, field layouts, explicit EVM effects
+and hidden resource attributes. Parsing and running require neither a HIR nor
+the decompiler. A separate Lean proof in the base repository establishes
+equivalence to a given source. This repository does not recover programs from
+bytecode.
+
+## Try the structured language
+
+Build and test with the pinned Lean toolchain. The checked file uses LF
+between lines and ends immediately after the last expression.
+
+```sh
+lake build
+lake test
+printf '%s' 'evm-lang/3 osaka message
+@gas(3, 2, memory(30, 0, 32, 6), 2, 3, 3, 2, 0) return evm.keccak256(bytes.zeros(32))' > hash.evm
+lake env lean --run LangMain.lean check < hash.evm
+lake env lean --run LangMain.lean show < hash.evm
+lake env lean --run LangMain.lean run 54 < hash.evm
+lake env lean --run LangMain.lean run 53 < hash.evm
+```
+
+The reading shows `return evm.keccak256(bytes.zeros(32))`. The ordinary
+54-gas run returns 32 bytes, while 53 gas fails before the return. The
+standalone command accepts optional calldata as an unprefixed lowercase
+hex string after the gas amount. It uses a demonstration world with no
+accounts, a mutable frame at address 90 and the pinned environment defaults.
+Supply an explicit `High.Input` to use a different world.
+
+The command limits the demonstration to 30 million entry gas, 128 KiB of
+calldata, 100,000 machine transitions and a 4 MiB pure byte demand budget.
+These are tool limits. The formal machine has no global gas bound.
+`Document.preview_exact` connects a successful preview to the reference
+runner. Use host resource isolation for untrusted files. The optional pure
+budget does not bound the cost of arbitrary nested EVM programs.
+
+## Earlier formats
+
+Version 1 describes a single Osaka message frame with ordered gas checkpoints, a normal stop, or a return/revert of immutable bytes. This package depends on the pinned EVM model for the public entry/precompile configuration. It has no decompiler or HIR dependency.
 
 ```text
 evm-lang/1 osaka message
