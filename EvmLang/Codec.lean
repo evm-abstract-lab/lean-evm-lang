@@ -1,0 +1,540 @@
+import EvmLang.High
+
+/-!
+Canonical structured syntax and a lossless printing boundary.
+
+The reading and archival renderings consume *one* stream of marked pieces.
+Removing hidden pieces changes neither child identities nor the visible syntax.
+The reading alone is intentionally not an input to the formal parser.
+All positions below count UTF-8 bytes, with an exclusive upper bound.
+-/
+namespace EvmLang.High
+open EvmSemantics
+
+def header := "evm-lang/3 osaka message"
+
+private def localName (n : Nat) := "x" ++ n.repr
+private def funName (n : Nat) := "f" ++ n.repr
+
+private def kindName : Ty → String
+  | .number => "uint256"
+  | .length => "length"
+  | .boolean => "bool"
+  | .bytes => "bytes"
+  | .reply => "CallResult"
+  | .unit => "unit"
+
+private def fieldName : Field → String
+  | .uint w => "uint" ++ w.repr
+  | .sint w => "int" ++ w.repr
+  | .boolean => "bool"
+  | .address => "address"
+  | .fixed n => "bytes" ++ n.repr
+  | .tail => "bytes"
+
+private def layout (fields : List Field) : String :=
+  if fields.isEmpty then "" else "<" ++ String.intercalate ", " (fields.map fieldName) ++ ">"
+
+private def literal : Scalar → String
+  | .uint n => n.toNat.repr
+  | .sint n => "int256(" ++ toString n.toSignedNat ++ ")"
+  | .bytes bs => "hex\"" ++ String.ofList (hexChars bs) ++ "\""
+  | .boolean b => toString b
+  | .length n => "length(" ++ n.repr ++ ")"
+  | .reply ok data =>
+    "reply_literal(" ++ toString ok ++ ", hex\"" ++ String.ofList (hexChars data) ++ "\")"
+  | .unit => "()"
+
+private def operand : Operand → String
+  | .const n => n.repr
+  | .var n => localName n
+
+private def fee : Fee → String
+  | .fixed n => n.repr
+  | .amount n => "amount(" ++ operand n ++ ")"
+  | .memory base p n per =>
+    "memory(" ++ String.intercalate ", " [base.repr, operand p, operand n, per.repr] ++ ")"
+  | .exponent base power => "exponent(" ++ base.repr ++ ", " ++ operand power ++ ")"
+  | .branch v a b => "branch(" ++ String.intercalate ", " [localName v, a.repr, b.repr] ++ ")"
+
+private def binary := ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>",
+  "==", "!=", "<", ">", "<=", ">=", "++"]
+
+/-- The main expression has path [0]. Declaration bodies have paths [1],
+    [2], ... in source order. Append the zero-based child index to descend.
+    Identical computations at different positions have different paths. -/
+abbrev Path := List Nat
+
+inductive Piece where
+  | visible (text : String)
+  | hidden (text : String)
+  | enter (path : Path)
+  | leave (path : Path)
+  deriving Repr, DecidableEq
+
+def Piece.text (formal : Bool) : Piece → String
+  | .visible s => s
+  | .hidden s => if formal then s else ""
+  | .enter _ | .leave _ => ""
+
+private abbrev Tape := List Piece
+
+private def resultType (ks : List Ty) : Piece :=
+  match ks with
+  | [] => .hidden " -> never"
+  | [.unit] => .hidden " -> unit"
+  | [k] => .visible (" -> " ++ kindName k)
+  | _ => .visible (" -> (" ++ String.intercalate ", " (ks.map kindName) ++ ")")
+
+private def brace (indent : String) (body : Tape) : Tape :=
+  [.visible ("{\n" ++ indent ++ "    ")] ++ body ++ [.visible ("\n" ++ indent ++ "}")]
+
+private def infixTape (op : String) (a b : Tape) : Tape :=
+  [.visible "("] ++ a ++ [.visible (" " ++ op ++ " ")] ++ b ++ [.visible ")"]
+
+private def application (op : String) (args : List Tape) : Tape :=
+  [.visible (op ++ "(")] ++ List.intercalate [.visible ", "] args ++ [.visible ")"]
+
+private def primitive (name : String) (fields : List Field) (args : List Tape) : Tape :=
+  match fields, args with
+  | [], [a, b] => if binary.contains name then infixTape name a b else application name args
+  | [], [a] =>
+    if name == "return" || name == "revert" then [.visible (name ++ " ")] ++ a
+    else application name args
+  | [], [] =>
+    if name == "stop" || name == "invalid" then [.visible name] else application name args
+  | _, _ => application (name ++ layout fields) args
+
+private def bindNames (ns : List (Option Nat)) : String :=
+  match ns.map (fun k => (k.map localName).getD "_") with
+  | [name] => name
+  | names => "(" ++ String.intercalate ", " names ++ ")"
+
+private def isBlock : Expr → Bool
+  | .bind .. | .seq .. => true
+  | _ => false
+
+mutual
+/-- An operand that contains a sequence needs braces. A sequence at the
+    root or inside an existing block simply prints one expression per line. -/
+private def printExpr (path : Path) (parent : String) (single : Bool) (e : Expr) : Tape :=
+  let grouped := single && isBlock e
+  let indent := if grouped then parent ++ "    " else parent
+  let deeper := indent ++ "    "
+  let rest := [.visible (";\n" ++ indent)]
+  let content : Tape := match e with
+    | .literal v => [.visible (literal v)]
+    | .var n => [.visible (localName n)]
+    | .bind mutable names value body =>
+      [.visible ((if mutable then "mut " else "let ") ++ bindNames names ++ " = ")] ++
+        printExpr (path ++ [0]) indent true value ++ rest ++ printExpr (path ++ [1]) indent false body
+    | .assign n value =>
+      [.visible (localName n ++ " = ")] ++ printExpr (path ++ [0]) indent true value
+    | .seq a b =>
+      printExpr (path ++ [0]) indent true a ++ rest ++ printExpr (path ++ [1]) indent false b
+    | .tuple xs =>
+      let args := printArgs path 0 indent xs
+      application (if xs.length < 2 then "tuple" else "") args
+    | .branch cond yes no =>
+      [.visible "if "] ++ printExpr (path ++ [0]) indent true cond ++ [.visible " "] ++
+        brace indent (printExpr (path ++ [1]) deeper false yes) ++ [.visible " else "] ++
+        brace indent (printExpr (path ++ [2]) deeper false no)
+    | .andThen a b =>
+      infixTape "&&" (printExpr (path ++ [0]) indent true a) (printExpr (path ++ [1]) indent true b)
+    | .orElse a b =>
+      infixTape "||" (printExpr (path ++ [0]) indent true a) (printExpr (path ++ [1]) indent true b)
+    | .loop ks body =>
+      [.visible "loop", resultType ks, .visible " "] ++ brace indent (printExpr (path ++ [0]) deeper false body)
+    | .whileDo cond body =>
+      [.visible "while "] ++ printExpr (path ++ [0]) indent true cond ++
+        [.visible " "] ++ brace indent (printExpr (path ++ [1]) deeper false body)
+    | .forIn i count body =>
+      [.visible ("for " ++ localName i ++ " in 0..<")] ++ printExpr (path ++ [0]) indent true count ++
+        [.visible " "] ++ brace indent (printExpr (path ++ [1]) deeper false body)
+    | .exitLoop value => [.visible "break "] ++ printExpr (path ++ [0]) indent true value
+    | .nextIter => [.visible "continue"]
+    | .builder n initial body =>
+      [.visible ("build_bytes " ++ localName n ++ " = ")] ++ printExpr (path ++ [0]) indent true initial ++
+        [.visible " "] ++ brace indent (printExpr (path ++ [1]) deeper false body)
+    | .apply name fields args => primitive name fields (printArgs path 0 indent args)
+    | .invoke n args => application (funName n) (printArgs path 0 indent args)
+    | .meter fees body =>
+      [.hidden ("@gas(" ++ String.intercalate ", " (fees.map fee) ++ ") ")] ++
+        printExpr (path ++ [0]) indent true body
+  [.enter path] ++ (if grouped then brace parent content else content) ++ [.leave path]
+termination_by structural e
+
+private def printArgs (path : Path) (i : Nat) (indent : String) : List Expr → List Tape
+  | [] => []
+  | x::xs => printExpr (path ++ [i]) indent true x :: printArgs path (i+1) indent xs
+termination_by structural xs => xs
+end
+
+private def printFunctions (index : Nat) : List Func → Tape
+  | [] => []
+  | f::fs =>
+    let params := f.params.map fun (n, k) => localName n ++ ": " ++ kindName k
+    [.visible ("fn " ++ funName f.name ++ "(" ++ String.intercalate ", " params ++ ")"),
+      resultType f.result, .visible " "] ++ brace "" (printExpr [index] "    " false f.body) ++
+      [.visible "\n\n"] ++ printFunctions (index+1) fs
+
+def Document.pieces (d : Document) : List Piece :=
+  let data := if d.code.isEmpty then "" else "@code(" ++ literal (.bytes d.code) ++ ")\n"
+  [.hidden (header ++ "\n" ++ data)] ++ printFunctions 1 d.functions ++ printExpr [0] "" false d.body
+
+def Document.render (d : Document) (formal : Bool) : String :=
+  String.join (d.pieces.map (Piece.text formal))
+
+def Document.pretty (d : Document) := d.render true
+def Document.reading (d : Document) := d.render false
+
+structure Span where
+  path : Path
+  first : Nat
+  past : Nat
+  deriving Repr, DecidableEq
+
+structure Located where
+  text : String
+  spans : List Span
+  deriving Repr, DecidableEq
+
+/-- Count visible bytes in the selected projection, never reuse offsets
+    from the formal document after hiding an attribute. Meter and operand
+    spans can coincide in the reading while keeping distinct identities. -/
+private def positions (formal : Bool) (pieces : Tape) : List Span := Id.run do
+  let mut offset := 0
+  let mut stack : List Nat := []
+  let mut spans : List Span := []
+  for item in pieces do
+    match item with
+    | .enter _ => stack := offset :: stack
+    | .leave path =>
+      if let first::rest := stack then
+        spans := ⟨path, first, offset⟩ :: spans
+        stack := rest
+    | _ => offset := offset + (item.text formal).utf8ByteSize
+  return spans.reverse
+
+def Document.located (d : Document) (formal : Bool) : Located :=
+  ⟨d.render formal, positions formal d.pieces⟩
+
+@[simp] theorem Document.located_pretty (d : Document) : (d.located true).text = d.pretty := rfl
+@[simp] theorem Document.located_reading (d : Document) : (d.located false).text = d.reading := rfl
+
+private abbrev Tokens := List String
+private abbrev Parser (α : Type) := Tokens → Option (α × Tokens)
+
+/-- Punctuation splits adjacent tokens. Operators are space-delimited
+    except that angle brackets are also field list delimiters. Canonical
+    reprinting checks all whitespace, including the absence of a final LF. -/
+private def tokenize (s : String) : Tokens := Id.run do
+  let mut pieces : Tokens := []
+  let mut current := ""
+  for ch in s.toList do
+    if ch.isWhitespace || "(){},;<>:".toList.contains ch then
+      unless current.isEmpty do
+        pieces := current :: pieces
+        current := ""
+      unless ch.isWhitespace do pieces := String.singleton ch :: pieces
+    else current := current.push ch
+  unless current.isEmpty do pieces := current :: pieces
+  return pieces.reverse
+
+private def expect (symbol : String) (tokens : Tokens) : Option Tokens := do
+  let x::xs := tokens | none
+  guard (x == symbol)
+  return xs
+
+private def atom {α : Type} (f : String → Option α) : Parser α := fun tokens => do
+  let s::rest := tokens | none
+  return (← f s, rest)
+
+/-- The fuel only bounds parser recursion. Budget failure rejects the
+    document and cannot turn into an EVM exception. -/
+private def separated {α : Type} (item : Parser α) (close : String) :
+    Nat → Parser (List α)
+  | 0, _ => none
+  | fuel+1, tokens => do
+    if tokens.head? == some close then return ([], tokens.drop 1)
+    let (x, rest) ← item tokens
+    let sep::tail := rest | none
+    if sep == close then return ([x], tail)
+    guard (sep == "," && tail.head? != some close)
+    let (xs, final) ← separated item close fuel tail
+    return (x::xs, final)
+
+private def parens {α : Type} (item : Parser α) (tokens : Tokens) : Option (List α × Tokens) := do
+  separated item ")" 4096 (← expect "(" tokens)
+
+-- Explicit decimal parsing, so a literal replay can reduce inside the kernel.
+private def decimal (s : String) : Option Nat := do
+  let digits := s.toList
+  guard (!digits.isEmpty && digits.all Char.isDigit)
+  return digits.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0
+
+private def readIndex (letter : Char) (s : String) : Option Nat := do
+  let c::digits := s.toList | none
+  guard (c == letter)
+  decimal (String.ofList digits)
+
+private def readLocal := readIndex 'x'
+private def readFunc := readIndex 'f'
+
+private def readBinder (s : String) : Option (Option Nat) :=
+  if s == "_" then some none else some <$> readLocal s
+
+private def readBinders (tokens : Tokens) : Option (List (Option Nat) × Tokens) := do
+  if tokens.head? == some "(" then parens (atom readBinder) tokens
+  else
+    let (name, rest) ← atom readBinder tokens
+    return ([name], rest)
+
+private def readKind : String → Option Ty
+  | "uint256" => some .number
+  | "bytes" => some .bytes
+  | "bool" => some .boolean
+  | "length" => some .length
+  | "CallResult" => some .reply
+  | "unit" => some .unit
+  | _ => none
+
+private def readField (s : String) : Option Field := do
+  if s == "bool" then return .boolean
+  if s == "address" then return .address
+  if s == "bytes" then return .tail
+  if s.startsWith "uint" then return .uint (← decimal (s.drop 4).toString)
+  if s.startsWith "int" then return .sint (← decimal (s.drop 3).toString)
+  if s.startsWith "bytes" then return .fixed (← decimal (s.drop 5).toString)
+  none
+
+private def readResult (tokens : Tokens) : Option (List Ty × Tokens) := do
+  let start ← expect ">" (← expect "-" tokens)
+  if start.head? == some "(" then parens (atom readKind) start
+  else if let "never"::rest := start then return ([], rest)
+  else
+    let (t, rest) ← atom readKind start
+    return ([t], rest)
+
+private def readOperand (s : String) : Option Operand := do
+  if let some n := readLocal s then return .var n
+  return .const (← decimal s)
+
+private def readFee : Parser Fee
+  | "amount"::"("::n::")"::rest => return (.amount (← readOperand n), rest)
+  | "memory"::"("::a::","::p::","::n::","::b::")"::rest =>
+    return (.memory (← decimal a) (← readOperand p) (← readOperand n) (← decimal b), rest)
+  | "exponent"::"("::a::","::n::")"::rest =>
+    return (.exponent (← decimal a) (← readOperand n), rest)
+  | "branch"::"("::v::","::a::","::b::")"::rest =>
+    return (.branch (← readLocal v) (← decimal a) (← decimal b), rest)
+  | n::rest => return (.fixed (← decimal n), rest)
+  | [] => none
+
+private def readHex (s : String) : Option Octets := do
+  guard (s.startsWith "hex\"" && s.endsWith "\"")
+  parseHexChars (((s.drop 4).dropEnd 1).toString.toList)
+
+private def readSigned (s : String) : Option Scalar := do
+  let z ← match s.toList with
+    | '-'::cs => some <| -Int.ofNat (← decimal (String.ofList cs))
+    | _ => some <| Int.ofNat (← decimal s)
+  guard (-(2^255 : Int) ≤ z && z < (2^255 : Int))
+  return .sint (UInt256.ofSignedInt z)
+
+private def readLiteral (s : String) : Option Scalar := do
+  if s == "true" then return .boolean true
+  if s == "false" then return .boolean false
+  if let some bytes := readHex s then return .bytes bytes
+  let n ← decimal s
+  guard (n < UInt256.size)
+  return .uint (UInt256.ofNat n)
+
+private def readGroup (read : Parser Expr) (tokens : Tokens) : Option (Expr × Tokens) := do
+  if let ")"::tail := tokens then return (.literal .unit, tail)
+  let (a, rest) ← read tokens
+  let op::xs := rest | none
+  if op == "," then
+    let (args, tail) ← separated read ")" 4095 xs
+    guard (!args.isEmpty)
+    return (.tuple (a::args), tail)
+  let (symbol, tail) :=
+    if op == "<" || op == ">" then
+      match xs with
+      | n::ys => if n == op || n == "=" then (op ++ n, ys) else (op, xs)
+      | [] => (op, xs)
+    else (op, xs)
+  let (b, stop) ← read tail
+  let final ← expect ")" stop
+  if symbol == "&&" then return (.andThen a b, final)
+  if symbol == "||" then return (.orElse a b, final)
+  guard (binary.contains symbol)
+  return (.apply symbol [] [a,b], final)
+
+private def block (read : Parser Expr) (tokens : Tokens) : Option (Expr × Tokens) := do
+  let (body, stop) ← read (← expect "{" tokens)
+  return (body, ← expect "}" stop)
+
+private def named (read : Parser Expr) (s : String) (tokens : Tokens) : Option (Expr × Tokens) := do
+  if let some value := readLiteral s then return (.literal value, tokens)
+  if let some n := readLocal s then
+    if let "="::start := tokens then
+      let (rhs, final) ← read start
+      return (.assign n rhs, final)
+    return (.var n, tokens)
+  if let some n := readFunc s then
+    let (args, tail) ← parens read tokens
+    return (.invoke n args, tail)
+  -- Primitive *membership* and arity are checked by the language's fixed
+  -- type checker. The codec enforces a single lexical token per name.
+  guard (s == "!" || s.toList.all (fun c => c.isAlphanum || c == '_' || c == '.'))
+  let (fields, start) ← match tokens with
+    | "<"::rest => separated (atom readField) ">" 4096 rest
+    | _ => some ([], tokens)
+  let (args, tail) ← parens read start
+  return (.apply s fields args, tail)
+
+private def single (read body : Parser Expr) : Parser Expr
+  | [] => none
+  | "{"::rest => block body ("{"::rest)
+  | "("::rest => readGroup read rest
+  | "tuple"::rest => do
+    let (args, tail) ← parens read rest
+    return (.tuple args, tail)
+  | "int256"::"("::n::")"::rest => return (.literal (← readSigned n), rest)
+  | "length"::"("::n::")"::rest => return (.literal (.length (← decimal n)), rest)
+  | "reply_literal"::"("::flag::","::data::")"::rest => do
+    guard (flag == "true" || flag == "false")
+    return (.literal (.reply (flag == "true") (← readHex data)), rest)
+  | "@gas"::rest => do
+    let (fees, tail) ← parens readFee rest
+    let (value, final) ← read tail
+    return (.meter fees value, final)
+  | "if"::rest => do
+    let (cond, yesStart) ← read rest
+    let (yes, tail) ← block body yesStart
+    let (no, final) ← block body (← expect "else" tail)
+    return (.branch cond yes no, final)
+  | "while"::rest => do
+    let (cond, tail) ← read rest
+    let (code, final) ← block body tail
+    return (.whileDo cond code, final)
+  | "loop"::rest => do
+    let (types, tail) ← readResult rest
+    let (code, final) ← block body tail
+    return (.loop types code, final)
+  | "for"::index::"in"::"0.."::"<"::rest => do
+    let (count, tail) ← read rest
+    let (code, final) ← block body tail
+    return (.forIn (← readLocal index) count code, final)
+  | "build_bytes"::name::"="::rest => do
+    let (initial, tail) ← read rest
+    let (code, final) ← block body tail
+    return (.builder (← readLocal name) initial code, final)
+  | "break"::rest => do
+    let (value, tail) ← read rest
+    return (.exitLoop value, tail)
+  | "continue"::rest => some (.nextIter, rest)
+  | name::rest => do
+    if name == "stop" || name == "invalid" then return (.apply name [] [], rest)
+    if name == "return" || name == "revert" then
+      let (value, tail) ← read rest
+      return (.apply name [] [value], tail)
+    named read name rest
+
+/-- A semicolon associates to the right. The body of a binding extends to
+    its containing block boundary. In any operand position an explicit
+    block delimits a nested sequence or binding. -/
+private def expression : Nat → Bool → Parser Expr
+  | 0, _, _ | _, _, [] => none
+  | fuel+1, allowSeq, head::rest => do
+    let read := expression fuel false
+    let body := expression fuel true
+    if allowSeq && (head == "let" || head == "mut") then
+      let (names, tail) ← readBinders rest
+      let (value, stop) ← read (← expect "=" tail)
+      let (next, final) ← body (← expect ";" stop)
+      return (.bind (head == "mut") names value next, final)
+    let (first, tail) ← single read body (head::rest)
+    if allowSeq then
+      if let ";"::start := tail then
+        let (next, final) ← body start
+        return (.seq first next, final)
+    return (first, tail)
+
+private def readParam : Parser (Nat × Ty)
+  | n::":"::ty::rest => return ((← readLocal n, ← readKind ty), rest)
+  | _ => none
+
+private def declarations : Nat → Parser (List Func)
+  | 0, _ => none
+  | fuel+1, "fn"::name::rest => do
+    let (params, tail) ← parens readParam rest
+    let (ks, start) ← readResult tail
+    let (value, stop) ← block (expression 512 true) start
+    let (more, final) ← declarations fuel stop
+    return (⟨← readFunc name, params, ks, value⟩::more, final)
+  | _+1, tokens => some ([], tokens)
+
+private def decode (text : String) : Option Document := do
+  guard (text.utf8ByteSize ≤ 1048576)
+  let "evm-lang/3"::"osaka"::"message"::rest := tokenize text | none
+  guard (rest.length ≤ 65536)
+  let (code, start) ← match rest with
+    | "@code"::"("::s::")"::tail => some (← readHex s, tail)
+    | _ => some ([], rest)
+  let (fs, tail) ← declarations 1025 start
+  let (body, []) ← expression 512 true tail | none
+  return ⟨fs, body, code⟩
+
+/-- This boundary checks the exact spelling of the entire document.
+    Admitting a program for execution additionally requires type checking. -/
+def parseRaw (text : String) : Option Document := do
+  let d ← decode text
+  guard (d.pretty == text)
+  return d
+
+theorem canonical {text : String} {d : Document} (h : parseRaw text = some d) :
+    d.pretty = text := by
+  unfold parseRaw at h
+  cases hd : decode text with
+  | none => simp [hd] at h
+  | some parsed =>
+    by_cases equal : parsed.pretty = text
+    · simp [hd, guard, equal] at h
+      subst d
+      exact equal
+    · simp [hd, guard, equal] at h
+      cases h
+
+theorem reparse {text : String} {d : Document} (h : parseRaw text = some d) :
+    parseRaw d.pretty = some d := by rw [canonical h]; exact h
+
+/-- A checked print either fails explicitly (e.g. a syntax budget or
+    unsupported spelling), or recovers the same AST, including *all* fees. -/
+def Document.printChecked (d : Document) : Option String :=
+  if parseRaw d.pretty = some d then some d.pretty else none
+
+theorem Document.printChecked_sound {d : Document} {text : String} (h : d.printChecked = some text) :
+    parseRaw text = some d ∧ d.pretty = text := by
+  unfold Document.printChecked at h
+  split at h
+  · rename_i exactParse
+    cases h
+    exact ⟨exactParse, rfl⟩
+  · cases h
+
+theorem Document.printChecked_iff {d : Document} {text : String} :
+    d.printChecked = some text ↔ parseRaw text = some d := by
+  refine ⟨fun ok => (Document.printChecked_sound ok).1, fun ok => ?_⟩
+  simp only [Document.printChecked, canonical ok, ok, if_true]
+
+/-- Even when several documents have the same reading, a successfully
+    exported formal text always identifies one exact document and reading. -/
+theorem Document.unique_projection {a b : Document} {text : String}
+    (ha : a.printChecked = some text) (hb : b.printChecked = some text) :
+    a = b ∧ a.reading = b.reading := by
+  have equal := Option.some.inj ((printChecked_sound ha).1.symm.trans (printChecked_sound hb).1)
+  exact ⟨equal, congrArg Document.reading equal⟩
+
+end EvmLang.High

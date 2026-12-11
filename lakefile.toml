@@ -1,6 +1,7 @@
 name = "lean_evm_lang"
 version = "0.1.0"
 defaultTargets = ["EvmLang"]
+testDriver = "LanguageTests"
 
 [leanOptions]
 autoImplicit = false
@@ -13,3 +14,7 @@ rev = "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
 
 [[lean_lib]]
 name = "EvmLang"
+
+[[lean_lib]]
+name = "LanguageTests"
+roots = ["tests.ExpressionText", "tests.Codec", "tests.Native", "tests.Values", "tests.Execution", "tests.Structured"]
