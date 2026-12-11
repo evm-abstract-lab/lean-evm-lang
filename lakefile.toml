@@ -1,0 +1,15 @@
+name = "lean_evm_lang"
+version = "0.1.0"
+defaultTargets = ["EvmLang"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[require]]
+name = "evm_semantics"
+git = "https://github.com/evm-abstract-lab/evm-semantics"
+rev = "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
+
+[[lean_lib]]
+name = "EvmLang"
