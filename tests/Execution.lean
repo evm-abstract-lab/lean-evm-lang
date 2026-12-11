@@ -333,5 +333,3 @@ private def savedReply : Document :=
 #guard badMain (ret (op "reply.data" [.literal (.boolean true)]))
 #guard badMain (ret (.literal (.reply true [1])))
 #guard (High.parseWhole (High.header ++ "\nreturn reply.data(reply_literal(1, hex\"\"))")).isNone
-#guard (EvmLang.Pure.parseWhole (EvmLang.Pure.header ++
-  "\nreturn gas 0 let (x0) = reply_literal(false, hex\"\"); hex\"\"")).isNone

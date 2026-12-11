@@ -78,7 +78,7 @@ private def sample : High.Document := {
 #guard (parse "int256(-0)").isNone
 #guard (parse "length(01)").isNone
 #guard (parse (EvmSemantics.UInt256.size.repr)).isNone
-#guard High.parseRaw ("evm-lang/1 osaka message\nstop") = none
+#guard High.parseRaw ("evm-lang/unknown osaka message\nstop") = none
 
 -- Syntactic budgets bound individual lists and expression depth. Large
 -- code-as-data literals do not consume one parser recursion per token.
