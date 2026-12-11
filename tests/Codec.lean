@@ -85,7 +85,12 @@ private def sample : High.Document := {
 private def tupleOf (n : Nat) := "(" ++ String.intercalate ", " (List.replicate n "1") ++ ")"
 #guard (parse (tupleOf 4096)).isSome
 #guard (parse (tupleOf 4097)).isNone
-#guard (parse (String.join (List.replicate 512 "@gas(1) ") ++ "stop")).isNone
+#guard (parse (String.join (List.replicate 512 "@gas(1) ") ++ "stop")).isSome
+#guard (parse (String.join (List.replicate 2049 "@gas(1) ") ++ "stop")).isNone
+#guard (parse (String.join (List.replicate 2048 "!(") ++ "true" ++
+               String.join (List.replicate 2048 ")"))).isNone
+#guard (parse (String.join (List.replicate 1500 "();\n") ++ "stop")).isSome
+#guard (parse (String.join (List.replicate 1500 "();\n") ++ "stop junk")).isNone
 #guard ({ functions := [], body := .apply "stop" [] [],
           code := List.replicate 49152 0 } : High.Document).printChecked.isSome
 

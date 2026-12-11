@@ -212,10 +212,11 @@ and logical byte snapshots add no automatic fee. Account for any source
 charges at their original logical positions. The separate source proof
 must check that schedule, including possible out-of-gas failures.
 
-Syntactic budgets are 1 MiB of input, 65,536 post-header tokens, 1,024
-declarations, 512 expression nesting steps (including sequence tails)
-and 4,096 entries per delimited list. These limit the tool, never message
-gas. The parser checks syntax and types without evaluating the program.
+The parser accepts up to 8 MiB of input, 524,288 post-header tokens, 1,024
+declarations and 4,096 entries per delimited list. It budgets 2,048 levels
+for nested expressions and 2,048 consecutive resource attributes on one
+operand. Successive statements in a block share one nesting level. Parsing
+and type checking consume no message gas and do not execute the program.
 A runtime precondition violation, such as an out-of-range strict slice,
 can leave a well-typed program stuck. A valid source certificate must
 exclude such behavior. A runner budget exhausted before completion is
