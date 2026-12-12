@@ -241,4 +241,14 @@ def runFrom (d : Document) (m : Machine) (budget : Nat) (rev : List Event := [])
 def Document.run (d : Document) (input : Input) (budget : Nat) : Report :=
   runFrom d (d.start input) budget
 
+/-- Check the supplied entry budget once. Rejection is a host decision.
+    No EVM transition (including an exceptional halt) is fabricated. -/
+def Document.runChecked (d : Document) (input : Input) (budget : Nat) : Option Report :=
+  if d.entryGas.admits input.gas then some (d.run input budget) else none
+
+theorem Document.runChecked_eq (d : Document) (i : Input) (budget : Nat)
+    (ok : d.entryGas.admits i.gas = true) :
+    d.runChecked i budget = some (d.run i budget) := by
+  simp [runChecked, ok]
+
 end EvmLang.High

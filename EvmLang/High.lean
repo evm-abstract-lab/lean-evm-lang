@@ -189,11 +189,45 @@ structure Func where
   body : Expr
   deriving Repr, DecidableEq
 
+/-- Admission policy for a fresh message. Never an in-program branch or
+    an extra gas charge. The underlying small-step semantics remains total
+    on inputs with arbitrary natural-number gas budgets. -/
+inductive EntryGas where
+  | evm64 | unrestricted
+  deriving Repr, DecidableEq, BEq, Inhabited
+
+def EntryGas.name : EntryGas → String
+  | .evm64 => "evm64"
+  | .unrestricted => "unrestricted"
+
+def EntryGas.parse : String → Option EntryGas
+  | "evm64" => some .evm64
+  | "unrestricted" => some .unrestricted
+  | _ => none
+
+def EntryGas.limit : EntryGas → Option Nat
+  | .evm64 => some (2^64)
+  | .unrestricted => none
+
+def EntryGas.admits (p : EntryGas) (gas : Nat) : Bool :=
+  p.limit.all (gas < ·)
+
+@[simp] theorem EntryGas.parse_name (p : EntryGas) : parse p.name = some p := by
+  cases p <;> rfl
+
+@[simp] theorem EntryGas.evm64_admits (gas : Nat) :
+    EntryGas.evm64.admits gas = true ↔ gas < 2^64 := by
+  simp [admits, limit]
+
+@[simp] theorem EntryGas.unrestricted_admits (gas : Nat) :
+    EntryGas.unrestricted.admits gas = true := rfl
+
 structure Document where
   functions : List Func
   body : Expr
   /-- Explicit code-as-data for evm.codesize and evm.code. Never executed. -/
   code : Octets := []
+  entryGas : EntryGas := .evm64
   deriving Repr, DecidableEq
 
 end EvmLang.High

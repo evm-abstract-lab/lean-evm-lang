@@ -12,7 +12,9 @@ All positions below count UTF-8 bytes, with an exclusive upper bound.
 namespace EvmLang.High
 open EvmSemantics
 
-def header := "evm-lang osaka message"
+def headerFor (policy : EntryGas) := "evm-lang osaka message " ++ policy.name
+
+def header := headerFor .evm64
 
 private def localName (n : Nat) := "x" ++ n.repr
 private def funName (n : Nat) := "f" ++ n.repr
@@ -155,6 +157,19 @@ private def bindNames (ns : List (Option Nat)) : String :=
   | [name] => name
   | names => "(" ++ String.intercalate ", " names ++ ")"
 
+/-- The literal at the message position of an error window is still a
+    byte string. ASCII has no escapes. Keep hexadecimal syntax for quotes,
+    backslashes, metadata markers, control bytes and non-ASCII payloads. -/
+private def asciiByte (n : Nat) : Bool :=
+  32 ≤ n && n ≤ 126 && n != 34 && n != 92 && n != 64
+
+private def asciiPiece? (path : Path) : Expr → Option Tape
+  | .literal (.bytes xs) => do
+    guard (xs.all (fun b => asciiByte b.toNat))
+    let text := "ascii\"" ++ String.ofList (xs.map (fun b => Char.ofNat b.toNat)) ++ "\""
+    return .chunk [.enter path,.visible text,.leave path]
+  | _ => none
+
 private def isBlock : Expr → Bool
   | .bind .. | .seq .. => true
   | _ => false
@@ -180,7 +195,7 @@ private def printExpr (path : Path) (parent : String) (single : Bool) (e : Expr)
     | .seq a b =>
       printExpr (0::path) indent true a ++ rest ++ printExpr (1::path) indent false b
     | .tuple xs =>
-      let args := printArgs path 0 indent xs
+      let args := printArgs path 0 indent false xs
       application (if xs.length < 2 then "tuple" else "") args
     | .branch cond yes no =>
       -- A passing guard evaluates to unit. Preserve the omitted child's
@@ -212,17 +227,24 @@ private def printExpr (path : Path) (parent : String) (single : Bool) (e : Expr)
     | .builder n initial body =>
       visibleText ("build_bytes " ++ localName n ++ " = ") ++ printExpr (0::path) indent true initial ++
         visibleText " " ++ brace indent (printExpr (1::path) deeper false body)
-    | .apply name fields args => primitive name fields (printArgs path 0 indent args)
-    | .invoke n args => application (funName n) (printArgs path 0 indent args)
+    | .apply name fields args =>
+      let message := name == "abi.error_words_window" || name == "abi.error_copy_window"
+      primitive name fields (printArgs path 0 indent message args)
+    | .invoke n args => application (funName n) (printArgs path 0 indent false args)
     | .meter fees body =>
       (Tape.chunk [.hidden ("@gas(" ++ String.intercalate ", " (fees.map fee) ++ ") ")]) ++
         printExpr (0::path) indent true body
   Tape.chunk [.enter path] ++ (if grouped then brace parent content else content) ++ Tape.chunk [.leave path]
 termination_by structural e
 
-private def printArgs (path : Path) (i : Nat) (indent : String) : List Expr → List Tape
+private def printArgs (path : Path) (i : Nat) (indent : String) (message : Bool) : List Expr → List Tape
   | [] => []
-  | x::xs => printExpr (i::path) indent true x :: printArgs path (i+1) indent xs
+  | x::xs =>
+    let quoted := if message && i == 2 then asciiPiece? (i::path) x else none
+    let value := match quoted with
+      | some t => t
+      | none => printExpr (i::path) indent true x
+    value :: printArgs path (i+1) indent message xs
 termination_by structural xs => xs
 end
 
@@ -257,7 +279,7 @@ end
 private def Document.rawPieces (d : Document) : List Piece :=
   let data := if d.code.isEmpty then "" else "@code(" ++ literal (.bytes d.code) ++ ")\n"
   let start := if usesBuffer d.body || d.functions.any (fun f => usesBuffer f.body) then visibleText "mut buffer = hex\"\";\n" else Tape.chunk []
-  flatten (Tape.chunk [.hidden (header ++ "\n" ++ data)] ++ printFunctions 1 d.functions ++
+  flatten (Tape.chunk [.hidden (headerFor d.entryGas ++ "\n" ++ data)] ++ printFunctions 1 d.functions ++
     start ++ printExpr [0] "" false d.body)
 
 /-- Children cons onto the reverse path in the traversal. External paths
@@ -342,8 +364,15 @@ private abbrev Parser (α : Type) := Tokens → Option (α × Tokens)
 private def tokenize (s : String) : Tokens := Id.run do
   let mut pieces : Tokens := []
   let mut current := ""
+  let mut quoted := false
   for ch in s.toList do
-    if ch.isWhitespace || "(){},;<>:".toList.contains ch then
+    if quoted then
+      current := current.push ch
+      if ch == '"' then quoted := false
+    else if ch == '"' && current == "ascii" then
+      current := current.push ch
+      quoted := true
+    else if ch.isWhitespace || "(){},;<>:".toList.contains ch then
       unless current.isEmpty do
         pieces := current :: pieces
         current := ""
@@ -527,10 +556,17 @@ private def readViewWord (s : String) : Option UInt256 := do
   guard (n < UInt256.size)
   return .ofNat n
 
+private def readAscii (s : String) : Option Octets := do
+  guard (s.startsWith "ascii\"" && s.endsWith "\"" && s.utf8ByteSize ≥ 7)
+  let chars := ((s.drop 6).dropEnd 1).toString.toList
+  guard (chars.all (fun c => asciiByte c.toNat))
+  return chars.map (fun c => UInt8.ofNat c.toNat)
+
 private def readLiteral (s : String) : Option Scalar := do
   if s == "true" then return .boolean true
   if s == "false" then return .boolean false
   if let some bytes := readHex s then return .bytes bytes
+  if let some bytes := readAscii s then return .bytes bytes
   return .uint (← readUint s)
 
 private def readGroup (read : Parser Expr) (tokens : Tokens) : Option (Expr × Tokens) := do
@@ -700,7 +736,8 @@ private def declarations : Nat → Parser (List Func)
 
 private def decode (text : String) : Option Document := do
   guard (text.utf8ByteSize ≤ maxDocumentBytes)
-  let "evm-lang"::"osaka"::"message"::rest := tokenize text | none
+  let "evm-lang"::"osaka"::"message"::policy::rest := tokenize text | none
+  let entryGas ← EntryGas.parse policy
   guard (rest.length ≤ maxTokens)
   let (code, start) ← match rest with
     | "@code"::"("::s::")"::tail => some (← readHex s, tail)
@@ -710,7 +747,7 @@ private def decode (text : String) : Option Document := do
     | "mut"::"buffer"::"="::"hex\"\""::";"::rest => rest
     | _ => tail
   let (body, []) ← expression maxNesting true main | none
-  return ⟨fs, body, code⟩
+  return ⟨fs, body, code, entryGas⟩
 
 /-- This boundary checks the exact spelling of the entire document.
     Admitting a program for execution additionally requires type checking. -/

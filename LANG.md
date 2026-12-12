@@ -6,13 +6,23 @@ takes an explicit execution environment, account map, accrued substate and
 natural-number gas budget. The pinned model dispatches an active precompile
 at the supplied code address before entering the main expression.
 
+## Entry budget
+
+The final header word is mandatory. The default `evm64` policy admits
+`0 ≤ gas < 18446744073709551616` at fresh invocation. The alternative
+`unrestricted` admits every natural number. Use `d.runChecked` to enforce
+this policy before the first step. Rejection returns `none`, with no EVM
+events or fabricated exception. The transition system and `d.run` remain
+defined for **all** budgets, including those excluded by the header. Neither
+policy changes child calls, available gas or any individual charge.
+
 ## One document, two projections
 
 The formal text for hashing 32 zero bytes can carry an ordered fee plan
 on the return expression.
 
 ```text
-evm-lang osaka message
+evm-lang osaka message evm64
 @gas(3, 2, memory(30, 0, 32, 6), 2, 3, 3, 2, 0) return evm.keccak256(bytes.zeros(32))
 ```
 
@@ -45,9 +55,30 @@ Source equivalence requires a separate certificate in the base repository.
 The examples here are language programs, with no claim about a particular
 decompiler or input bytecode.
 
+## ABI windows
+
+* `abi.packed_store<T...>(before, p0, word0, ...)` returns the image
+  after writing one complete big-endian 32-byte word at each supplied
+  address in order. Each type describes a prefix of that word. With two
+  addresses separated by 20 bytes, the second word overwrites the last 12
+  bytes of the first and its own trailing 12 bytes remain observable.
+* `abi.packed_window<address, address>(image, start, count)` reads two
+  20-byte fields from one snapshot when count is 40. Other lengths use
+  the requested zero-padded slice. A layout cannot change the bytes.
+* `abi.error_copy_window(before, p, ascii"BAD", start, count)` projects
+  the requested bytes after writing the Error(string) selector word,
+  offset 32, length 3 and three message bytes at offsets 0, 4, 36 and 68.
+  Its `abi.error_words_window` counterpart writes whole padded message
+  words. A copy preserves any old bytes after the message. Each field
+  address wraps as a word. Each individual write proceeds linearly.
+  Reloaded start and count remain explicit because writes may alias a cursor.
+* In these two error operators only, a message made of printable ASCII
+  without a double quote, backslash or `@` has the canonical spelling
+  `ascii"..."`. All other payloads keep their exact hexadecimal spelling.
+
 ## File grammar
 
-- Begin with `evm-lang osaka message` and a single LF. An optional
+- Begin with `evm-lang osaka message evm64` or `evm-lang osaka message unrestricted` and a single LF. An optional
   `@code(hex"…")` line supplies explicit code **as data**, for example to
   `evm.codesize()` and the immutable `evm.code()` snapshot. Its default is empty. The main
   expression is never dispatched by looking up an opcode in that field.
@@ -82,7 +113,7 @@ Signed division, comparison and shifts use explicit `evm.sdiv`, `evm.slt`,
 `unit` has the single value `()`. `never` denotes no normal result.
 
 ```text
-evm-lang osaka message
+evm-lang osaka message evm64
 fn f0(x0: uint256, x1: bytes) -> bytes {
     build_bytes x2 = x1 {
         for x3 in 0..<x0 {
@@ -100,7 +131,7 @@ the result is `hex"aabb000102"`. An earlier binding retains its own snapshot.
 The following program illustrates a value-producing loop and lexical mutation.
 
 ```text
-evm-lang osaka message
+evm-lang osaka message evm64
 mut x0 = 0;
 let x1 = loop -> uint256 {
     if (x0 == 3) {
@@ -176,7 +207,7 @@ read the old value. A local `let` retains the snapshot it captured. Use
 local immutable byte values whenever the data is already known.
 
 ```text
-evm-lang osaka message
+evm-lang osaka message evm64
 mut buffer = hex"";
 buffer = overlay(buffer, 0, pack_bytes<uint256>(evm.callvalue()));
 let x0 = buffer;
@@ -201,7 +232,7 @@ Pure function bodies cannot read or reassign the message builder.
 ## Data and effects
 
 ```text
-evm-lang osaka message
+evm-lang osaka message evm64
 let x0 = slot.mapping(2, evm.caller());
 let x1 = evm.sload(x0);
 let (x2, _, x3) = unpack_bits<uint112, uint112, uint32>(x1);
@@ -222,7 +253,7 @@ one bit. Byte layouts use big-endian numeric fields in whole bytes,
 bounds checks and writes remain explicit.
 
 ```text
-evm-lang osaka message
+evm-lang osaka message evm64
 let x0 = (hex"a9059cbb" ++ abi.encode<address, uint256>(evm.caller(), 1));
 let (x1, x2) = evm.call(2300, 42, 0, x0);
 if x1 {
