@@ -98,6 +98,8 @@ def nativeSignature (name : String) : Option (List Kind × List Kind) :=
   | "stop" | "invalid" | "evm.bad_jump" | "evm.bad_branch" => some ([],[])
   | "evm.stack_underflow" => some ([.number],[])
   | "resource.paid_words" => some ([],[.number])
+  | "abi.head" => some ([.number],[.number])
+  | "abi.element" | "abi.field" => some ([.number,.number],[.number])
   | "evm.accountCode" => some ([.number],[.bytes])
   | "evm.calldata" | "evm.code" | "evm.returndata" => some ([],[.bytes])
   | _ => (operation name).map fun op => (nativeInputs name op, nativeOutputs op)
@@ -192,6 +194,14 @@ private def finish (s : State) (halt : HaltKind) (data : ByteArray) : NativeResu
 private def checkedFault (s : State) (minimum : Nat) (reason : ExecutionException) : NativeResult :=
   finish s (.Exception (if minimum ≤ s.gasAvailable then reason else .OutOfGas)) s.hReturn
 
+private def invoke (name : String) (args : List Scalar) (s : State) : Option NativeResult := do
+  let op ← operation name
+  guard (s.callStack.isEmpty && s.isRunning && nativeInputs name op == args.map ScalarKind)
+  let (input, scratch) ← stage s args op
+  let out := applyOperation op input
+  let t := if scratch then unstage s out else out
+  collect op t (operationEvents op input t ++ observeExit t)
+
 /-- Execute at a running, ordinary top frame. Only the structured program
     selects the operation. A type/arity error yields none, never a forged
     EVM failure. Check callStack before taking another high-language step. -/
@@ -213,13 +223,32 @@ def native (name : String) (args : List Scalar) (s : State) : Option NativeResul
   | "evm.calldata", [] => some (s,[.bytes s.executionEnv.calldata.data.toList],[])
   | "evm.code", [] => some (s,[.bytes s.executionEnv.code.data.toList],[])
   | "evm.returndata", [] => some (s,[.bytes s.returnData.data.toList],[])
-  | _, _ => do
-    let op ← operation name
-    guard (s.callStack.isEmpty && s.isRunning && nativeInputs name op == args.map ScalarKind)
-    let (input, scratch) ← stage s args op
-    let out := applyOperation op input
-    let t := if scratch then unstage s out else out
-    collect op t (operationEvents op input t ++ observeExit t)
+  | "abi.head", [index] => do
+    let i ← index.numeric
+    guard (4 + 32 * i.toNat < UInt256.size)
+    invoke "evm.calldataload" [.uint (.ofNat (4 + 32 * i.toNat))] s
+  | "abi.element", [base,index] | "abi.field", [base,index] => do
+    let start ← base.numeric
+    let word ← index.numeric
+    invoke "evm.calldataload" [.uint (32 * word + start)] s
+  | _, _ => invoke name args s
+
+/-- A head slot denotes a word index in the encoded parameter block.
+    A static tuple can occupy several such words. Short input pads on the right. -/
+theorem head_read (s : State) (i : UInt256) (fits : 4 + 32*i.toNat < UInt256.size) :
+    native "abi.head" [.uint i] s =
+    native "evm.calldataload" [.uint (.ofNat (4 + 32*i.toNat))] s := by
+  simp [native, Scalar.numeric, guard, fits]
+
+/-- Element and field use the original modular byte offset. Neither inserts
+    a bounds check or assumes that a dynamic offset is canonical. -/
+theorem element_read (s : State) (start word : UInt256) :
+    native "abi.element" [.uint start,.uint word] s =
+    native "evm.calldataload" [.uint (32 * word + start)] s := rfl
+
+theorem field_read (s : State) (start word : UInt256) :
+    native "abi.field" [.uint start,.uint word] s =
+    native "evm.calldataload" [.uint (32 * word + start)] s := rfl
 
 /-- An Osaka final PUSH with a short immediate right-pads missing bytes.
     This correction applies solely in the nested bytecode interpreter.

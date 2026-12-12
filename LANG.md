@@ -143,6 +143,26 @@ return pack_bytes<uint8>(x1)
   threshold they report out of gas. The exit event retains the gas at the
   start of the failing operation in either case.
 
+## ABI word reads
+
+`abi.head(i)` reads a 32-byte big-endian word starting at byte
+`4 + 32 * i` in the message data. The word index starts at zero.
+Require the byte offset to fit in a word. A static tuple can occupy
+several head words. A dynamic head word can hold a relative offset.
+
+`abi.element(data, i)` and `abi.field(base, i)` select a word relative
+to an explicit **byte** position. For an array, `data` is the start of
+the payload following any length word. For a record, `base` is the
+start of its field area. Each read uses `(32 * i + base) mod 2^256`
+as the start and pads missing bytes on the right. Each charges the
+CALLDATALOAD fee. Any source multiplication and addition have separate
+resource annotations. These operations do not validate offsets, length,
+bounds or a function signature.
+
+`cast<address>(x)` keeps the low 160 bits of a numeric word, including
+on input with nonzero high bits. Strict decoding uses `abi.decode` and
+has different padding requirements.
+
 ## Byte values and shared buffers
 
 A message with a shared byte builder declares `mut buffer = hex"";` once

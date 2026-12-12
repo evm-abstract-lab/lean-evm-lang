@@ -134,3 +134,18 @@ private def fault (name : String) (args : List Scalar) (minimum : Nat) (reason :
 #guard fault "evm.bad_branch" [] 10 .BadJumpDestination
 #guard fault "evm.stack_underflow" [.uint 3] 3 .StackUnderflow
 #guard (native "evm.bad_jump" [.uint 3] initial).isNone
+
+-- Unaligned tails, partial words and modular indexing are observable
+-- properties of the executable argument views.
+#guard check do
+  let s := {initial with executionEnv := {initial.executionEnv with calldata := ⟨#[0,1,2,3,0xab,0xcd]⟩}}
+  let (t,[.uint head],[]) ← native "abi.head" [.uint 0] s | none
+  let (_, [.uint field],[]) ← native "abi.field" [.uint 4,.uint 0] s | none
+  let (_, [.uint wrapped],[]) ← native "abi.element" [.uint 4,.uint (.ofNat (2^251))] s | none
+  let (_, [.uint past],[]) ← native "abi.head" [.uint 1] s | none
+  return t.gasAvailable == 99997 && head.toNat == 0xabcd * 2^240 && field == head && wrapped == head && past == 0
+#guard (native "abi.head" [.uint (.ofNat (2^251))] initial).isNone
+#guard (native "abi.element" [.uint 0] initial).isNone
+#guard check do
+  let (s,[],[.exit ..]) ← native "abi.head" [.uint 0] {initial with gasAvailable := 2} | none
+  return s.halt == .Exception .OutOfGas

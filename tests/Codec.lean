@@ -167,3 +167,7 @@ private def guarded : High.Document :=
 #guard parse "if true {\n    invalid\n}" = some
   ⟨[], .branch (.literal (.boolean true)) (.apply "invalid" [] []) (.literal .unit), []⟩
 #guard (parse "unless true {\n    invalid\n} else {\n    stop\n}").isNone
+
+#guard (parse "return pack_bytes<uint256>(cast<address>(abi.head(0)))").isSome
+#guard (parse "return pack_bytes<uint256>(abi.element(5, 2))").isSome
+#guard (parse "return pack_bytes<uint256>(abi.field(4, 1))").isSome

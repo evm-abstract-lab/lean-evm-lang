@@ -320,8 +320,14 @@ private def copy (f : Octets → Nat → Nat → Nat → Option Octets) : Primit
       return [.bytes (← f xs fromPos toPos count)]
     | _ => none⟩
 
+/-- The numerical address view takes the low 160 bits. It does not
+    require canonical ABI padding or assert that the value is an account. -/
+def addressWord (x : UInt256) : UInt256 :=
+  x &&& (0xffffffffffffffffffffffffffffffffffffffff : UInt256)
+
 private def cast (f : Field) : Option Primitive := do
   match f with
+  | .address => return unaryNum (fun x => .uint (addressWord x))
   | .uint n | .sint n =>
     guard (0 < n && n ≤ 256)
     return unaryNum (fun x => f.decode x.toNat)

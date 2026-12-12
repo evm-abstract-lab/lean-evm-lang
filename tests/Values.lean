@@ -113,3 +113,6 @@ private def hashZero : UInt256 :=
 #guard match valueEvalWithin 2 "bytes.zeros" [] [.uint 2] with
   | .ok (some [.bytes [0,0]]) => true
   | _ => false
+
+#guard valueEval "cast" [.address] [.uint (.ofNat (2^160 + 7))] = some [.uint 7]
+#guard valueEval "cast" [.address] [.bytes [1]] = none
