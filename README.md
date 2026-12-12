@@ -52,5 +52,7 @@ shows their different snapshot and aliasing behavior.
 The only syntax tree is `High.Document`. Every operation, including pure
 arithmetic, uses its expression grammar. `parseWhole` consumes the exact
 formal file. `Document.reading` is its human-readable projection.
+See [compact programs](LANG.md#compact-programs) for single-use bindings,
+checked error frames, storage header lengths and loop transfers.
 Lock the language commit and the EVM dependency with exported evidence.
 There is no dialect negotiation or compatibility parser.

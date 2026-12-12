@@ -167,3 +167,17 @@ private def packedImage : Octets := [9,0xaa,0xbb,0xcc] ++ List.replicate 29 0 ++
 #guard match valueEvalWithin 64 "abi.packed_store" [.uint 256] [.bytes [],.uint maxUint,.uint 1] with
   | .error n => n == 2^256 + 31
   | _ => false
+
+-- The low tag chooses the mask even on noncanonical storage words.
+#guard valueEval "storage.bytes_length" [] [.uint 0x123406] = some [.uint 3]
+#guard valueEval "storage.bytes_length" [] [.uint 0x101] = some [.uint 128]
+#guard valueEval "storage.bytes_length" [] [.uint 0xfe] = some [.uint 127]
+#guard valueEval "storage.bytes_length" [] [.uint maxUint] = some [.uint (.ofNat (2^255-1))]
+#guard valueEval "storage.bytes_length" [] [.bytes [7]] = none
+
+-- Rounding and adding the length word have separate wrap points.
+#guard valueEval "abi.ceil32" [] [.uint 33] = some [.uint 64]
+#guard valueEval "abi.dynamic_size" [] [.uint 33] = some [.uint 96]
+#guard valueEval "abi.dynamic_size" [] [.uint (.ofNat (2^256-32))] = some [.uint 0]
+#guard valueEval "abi.ceil32" [] [.uint maxUint] = some [.uint 0]
+#guard valueEval "abi.dynamic_size" [] [.uint maxUint] = some [.uint 32]

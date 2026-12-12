@@ -54,12 +54,12 @@ private def sample : High.Document := {
 #guard sample.reading.contains "return f0(x0, hex\"ff\")"
 #guard (parse "stop").isSome
 #guard (parse "invalid").isSome
-#guard (parse "loop -> never {\n    continue\n}").isSome
+#guard (parse "loop -> never {\n  continue\n}").isSome
 #guard (parse "evm.sstore(slot.mapping(2, evm.caller()), 1);\nstop").isSome
-#guard (parse "if ((x0 >= 2) && (x1 != 0)) {\n    return hex\"\"\n} else {\n    revert hex\"1234\"\n}").isSome
+#guard (parse "if ((x0 >= 2) && (x1 != 0)) {\n  return hex\"\"\n} else {\n  revert hex\"1234\"\n}").isSome
 #guard (parse "(x0 << 1, x1)").isNone
 #guard (parse "((x0 << 1), (x1 >> 2), int256(-2), length(4))").isSome
-#guard (parse "return {\n    let x0 = hex\"00\";\n    x0\n}").isSome
+#guard (parse "return {\n  let x0 = hex\"00\";\n  x0\n}").isSome
 #guard (parse "@code(hex\"abcd\")\n@code(hex\"1234\")\nstop").isNone
 #guard (parse "stop\n").isNone
 #guard (parse "stop stop").isNone
@@ -162,11 +162,11 @@ private def guarded : High.Document :=
 
 -- Guards omit precisely the unit arm. The inverse parser must reconstruct
 -- its position without exchanging the two conditional branches.
-#guard parse "unless true {\n    invalid\n}" = some
+#guard parse "unless true { invalid }" = some
   ⟨[], .branch (.literal (.boolean true)) (.literal .unit) (.apply "invalid" [] []), [], .evm64⟩
-#guard parse "if true {\n    invalid\n}" = some
+#guard parse "if true { invalid }" = some
   ⟨[], .branch (.literal (.boolean true)) (.apply "invalid" [] []) (.literal .unit), [], .evm64⟩
-#guard (parse "unless true {\n    invalid\n} else {\n    stop\n}").isNone
+#guard (parse "unless true { invalid } else {\n  stop\n}").isNone
 
 #guard (parse "return pack_bytes<uint256>(cast<address>(abi.head(0)))").isSome
 #guard (parse "return pack_bytes<uint256>(abi.element(5, 2))").isSome
@@ -216,3 +216,70 @@ private def packedFrame : Document :=
 #guard (packedFrame.located false).spans.map Span.path == (packedFrame.located true).spans.map Span.path
 #guard (High.parseWhole (High.header ++ "\nreturn abi.packed_window<bytes>(hex\"\", 0, 1)")).isNone
 #guard (High.parseWhole (High.header ++ "\nreturn abi.packed_store<address>(hex\"\", 0)")).isNone
+
+-- Canonical expression joining must reconstruct binding identity, even
+-- when independent arms reuse the same printed local number.
+private def joinedValue (n : Nat) :=
+  Expr.bind false [some n] (.meter [.fixed 3] (.apply "evm.callvalue" [] []))
+    (.bind false [some (n+1)] (.apply "+" [] [.literal (.uint 1),.var n])
+      (.apply "return" [] [.apply "pack_bytes" [.uint 256] [.var (n+1)]]))
+
+private def bothArms : Document :=
+  {functions := [],body := .branch (.literal (.boolean true)) (joinedValue 0) (joinedValue 0)}
+
+#guard bothArms.pretty.contains "@inline x1 = (1 + @use(x0))"
+#guard bothArms.reading.contains "return pack_bytes<uint256>((1 + evm.callvalue()))"
+#guard parseWhole bothArms.pretty == some bothArms
+#guard (parseRaw (bothArms.pretty.replace "@use(x0)" "x0")).isNone
+#guard (parseRaw (bothArms.pretty.replace "@inline x1" "let x1")).isNone
+#guard (bothArms.located true).spans.map Span.path == (bothArms.located false).spans.map Span.path
+
+private def expressionSpan? (d : Document) (path : Path) : Option String := do
+  let (a,b) := d.projections
+  let src ← a.spans.find? (·.path == path)
+  let dst ← b.spans.find? (·.path == path)
+  guard (src.first < src.past && dst.first < dst.past)
+  String.fromUTF8? (b.text.toUTF8.extract dst.first dst.past)
+
+#guard expressionSpan? bothArms [0,1,0,0] == some "evm.callvalue()"
+#guard expressionSpan? bothArms [0,2,1,0] == some "(1 + evm.callvalue())"
+
+private def bindingUse (body : Expr) : Document :=
+  {functions := [],body := .bind false [some 0] (.apply "evm.callvalue" [] []) body}
+
+#guard !(bindingUse (.apply "+" [] [.var 0,.var 0])).pretty.contains "@inline"
+#guard !(bindingUse (.seq (.literal .unit) (.var 0))).pretty.contains "@inline"
+#guard !(bindingUse (.branch (.literal (.boolean true)) (.var 0) (.literal (.uint 1)))).pretty.contains "@inline"
+#guard !(bindingUse (.apply "+" [] [.apply "evm.gas" [] [],.var 0])).pretty.contains "@inline"
+#guard !(bindingUse (.apply "+" [] [.var 0,.literal (.uint 1)])).reading.contains "let x0"
+
+private def bulkMove : Document := {
+  functions := []
+  body := .bind true [some 0,some 1,some 2] (.tuple [.literal (.uint 0),.literal (.uint 1),.literal (.uint 2)])
+    (.bind false [some 3,some 4,some 5] (.tuple [.var 0,.var 1,.var 2])
+      (.seq (.assign 0 (.var 3)) (.seq (.assign 1 (.var 4)) (.seq (.assign 2 (.var 5))
+        (.apply "stop" [] []))))) }
+
+#guard bulkMove.reading.contains "let (x3..x5) = (x0..x2);\nset x0..x2 = x3..x5;"
+#guard parseWhole bulkMove.pretty == some bulkMove
+#guard (parse "set x1..x3 = x2..x4;\nstop").isNone
+#guard (parse "set x1..x3 = x4..x7;\nstop").isNone
+#guard (parse "let (x0..x9999999) = ();\nstop").isNone
+#guard (parse "loop -> (uint256*9999999) {\n  continue\n}").isNone
+
+-- Round trip the complete charged frame and its old-buffer dependency.
+private def frameDoc (copied : Bool) (message : Octets) : Option Document := do
+  let charges := List.replicate ((ErrorSyntax.roles copied).length + 1) [[Fee.fixed 3]]
+  let f : ErrorSyntax.Frame := ⟨19,copied,message,charges⟩
+  return {functions := [],body := ← f.expand}
+
+#guard [true,false].all fun copied =>
+  [[],[65,66],[0,255],List.replicate 37 42].all fun msg =>
+    (frameDoc copied msg).any fun d =>
+      d.pretty.contains "@frame(x19)" && d.reading.contains "revert abi.error_" &&
+      !d.reading.contains "@gas" && parseWhole d.pretty == some d &&
+      (d.located true).spans.map Span.path == (d.located false).spans.map Span.path
+
+#guard (frameDoc true [65]).any fun d =>
+  (parseRaw (d.pretty.replace "@reload " "@delta ")).isNone &&
+  (parseRaw (d.pretty.replace "abi.error_copy" "abi.error_words")).isNone

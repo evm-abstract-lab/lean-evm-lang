@@ -331,6 +331,20 @@ private def copy (f : Octets → Nat → Nat → Nat → Option Octets) : Primit
 def addressWord (x : UInt256) : UInt256 :=
   x &&& (0xffffffffffffffffffffffffffffffffffffffff : UInt256)
 
+/-- Decode the legacy Solidity bytes/string length from an already
+    sampled word. This is a total arithmetic operation. Even a malformed
+    even header uses all seven bits of the shifted low byte. -/
+def storageBytesLength (word : UInt256) : UInt256 :=
+  if (UInt256.land word 1).toNat == 0 then UInt256.div (UInt256.land word 255) 2
+  else UInt256.div word 2
+
+/-- EVM word alignment. Addition of 31 wraps before unsigned division.
+    A dynamic byte value also needs a length word, added modulo 2^256. -/
+def ceil32Word (length : UInt256) : UInt256 :=
+  UInt256.mul (UInt256.div (UInt256.add 31 length) 32) 32
+
+def dynamicByteSize (length : UInt256) : UInt256 := UInt256.add 32 (ceil32Word length)
+
 private def cast (f : Field) : Option Primitive := do
   match f with
   | .address => return unaryNum (fun x => .uint (addressWord x))
@@ -475,6 +489,9 @@ private def builtin (name : String) (fs : List Field) : Option Primitive := do
     | "exact.with_bytes" => return ⟨[.bytes,.length,.bytes], [.bytes], fun
       | [.bytes xs,.length p,.bytes ys] => do return [.bytes (← Octets.replace xs p ys)]
       | _ => none⟩
+    | "abi.ceil32" => return unaryNum (fun n => .uint (ceil32Word n))
+    | "abi.dynamic_size" => return unaryNum (fun n => .uint (dynamicByteSize n))
+    | "storage.bytes_length" => return unaryNum (fun word => .uint (storageBytesLength word))
     | "bool.word" => return ⟨[.boolean], [.number], fun
       | [.boolean b] => some [.uint (if b then 1 else 0)]
       | _ => none⟩

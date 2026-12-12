@@ -55,6 +55,54 @@ Source equivalence requires a separate certificate in the base repository.
 The examples here are language programs, with no claim about a particular
 decompiler or input bytecode.
 
+## Compact programs
+
+The canonical text records how to reconstruct every binding. The reading
+joins short single-use expressions while keeping an inverse position for
+each source occurrence. The interpreter still evaluates the original
+binding once at the definition. For example the following program
+
+```text
+evm-lang osaka message evm64
+@inline x0 = evm.callvalue();
+@inline x1 = @gas(3) (1 + @use(x0));
+return pack_bytes<uint256>(@use(x1))
+```
+
+has the reading `return pack_bytes<uint256>((1 + evm.callvalue()))`.
+A per-scope census counts visible uses. Only the next straight-line
+expression or its condition can consume a definition. Mutable bindings,
+multiple uses and unproved movement across a call retain names. An
+immediate `storage.bytes_length(evm.sload(1))` still executes its own
+SLOAD, including cold access, event and gas failure. Adjacent expansions
+have a depth and size budget. See [Inline.lean](EvmLang/Inline.lean).
+
+- `(x3..x6)` denotes the four local positions x3 through x6 inclusive.
+  `set x3..x6 = x7..x10` expands to four consecutive assignments in
+  increasing order. Only disjoint ranges of equal length qualify.
+- `loop -> (uint256*4)` returns four unsigned words. A range or repeated
+  type covers between 3 and 128 positions.
+- An empty revert, invalid instruction or stop can fit on the guard line.
+  Consecutive alternatives can be written as `else if`. The canonical
+  printer determines the spelling. The parser rejects edited sugar that
+  would give a different spelling when printed again.
+- `abi.cursor(buffer)` expands to the right-zero-padded 32-byte slice
+  at byte 64, decoded as one unsigned word. No alignment, allocation
+  discipline, monotonicity or minimum cursor is assumed.
+- `storage.bytes_length(w)` computes `(w & 255) / 2` if the low bit is
+  zero, and `w / 2` otherwise. This is the legacy compiler calculation,
+  with no assumption that the header is canonical. It does not validate
+  a malformed string or access storage on its own.
+- `abi.ceil32(n)` computes `((n + 31) / 32) * 32` using word arithmetic.
+  `abi.dynamic_size(n)` adds 32 for the length field. Both additions
+  wrap at 256 bits.
+
+The [codec](EvmLang/Codec.lean) records separate UTF-8 ranges. A producer
+can reparse an already printed file with `Document.roundtrips` and an
+equality witness for its exact bytes. The theorem `roundtrips_iff`
+establishes equivalence to comparing the full canonical parse. Scope and
+type validation are still required separately.
+
 ## ABI windows
 
 * `abi.packed_store<T...>(before, p0, word0, ...)` returns the image
@@ -76,6 +124,16 @@ decompiler or input bytecode.
   without a double quote, backslash or `@` has the canonical spelling
   `ascii"..."`. All other payloads keep their exact hexadecimal spelling.
 
+A complete error frame can use `revert abi.error_copy(buffer, ascii"BAD")`
+or `revert abi.error_words(buffer, ascii"BAD")`. In the file,
+`@frame(xN)` introduces the first local. The role tags `@base`, `@arg`,
+`@size`, `@data`, `@reload`, optional `@delta` for words, and `@length`
+separate the ordered meter lists before the final revert. The checked
+[expansion](EvmLang/ErrorSyntax.lean) includes cursor reads, all field
+addresses, the payload, the cursor reload and the actual return length.
+Only exact equality of the reconstructed AST admits this form, including
+all fees. An unmatched shape retains explicit windows.
+
 ## File grammar
 
 - Begin with `evm-lang osaka message evm64` or `evm-lang osaka message unrestricted` and a single LF. An optional
@@ -83,7 +141,7 @@ decompiler or input bytecode.
   `evm.codesize()` and the immutable `evm.code()` snapshot. Its default is empty. The main
   expression is never dispatched by looking up an opcode in that field.
 - The file has zero or more `fn` definitions, each followed by a blank
-  line, then one main expression. Blocks use four spaces per level.
+  line, then one main expression. Blocks use two spaces per level.
   Use a semicolon and LF **between** successive expressions. Omit any
   trailing semicolon, space or final newline, including when copying a
   fenced example from this page.
@@ -115,11 +173,11 @@ Signed division, comparison and shifts use explicit `evm.sdiv`, `evm.slt`,
 ```text
 evm-lang osaka message evm64
 fn f0(x0: uint256, x1: bytes) -> bytes {
-    build_bytes x2 = x1 {
-        for x3 in 0..<x0 {
-            x2 = append(x2, pack_bytes<uint8>(x3))
-        }
+  build_bytes x2 = x1 {
+    for x3 in 0..<x0 {
+      x2 = append(x2, pack_bytes<uint8>(x3))
     }
+  }
 }
 
 let x0 = f0(3, hex"aabb");
@@ -134,12 +192,12 @@ The following program illustrates a value-producing loop and lexical mutation.
 evm-lang osaka message evm64
 mut x0 = 0;
 let x1 = loop -> uint256 {
-    if (x0 == 3) {
-        break x0
-    } else {
-        x0 = (x0 + 1);
-        continue
-    }
+  if (x0 == 3) {
+    break x0
+  } else {
+    x0 = (x0 + 1);
+    continue
+  }
 };
 return pack_bytes<uint8>(x1)
 ```
@@ -237,10 +295,10 @@ let x0 = slot.mapping(2, evm.caller());
 let x1 = evm.sload(x0);
 let (x2, _, x3) = unpack_bits<uint112, uint112, uint32>(x1);
 if (x3 != 0) {
-    evm.sstore(x0, with_field.at2<uint112, uint112, uint32>(x1, 0));
-    return pack_bytes<uint112>(x2)
+  evm.sstore(x0, with_field.at2<uint112, uint112, uint32>(x1, 0));
+  return pack_bytes<uint112>(x2)
 } else {
-    revert hex""
+  revert hex""
 }
 ```
 
@@ -257,9 +315,9 @@ evm-lang osaka message evm64
 let x0 = (hex"a9059cbb" ++ abi.encode<address, uint256>(evm.caller(), 1));
 let (x1, x2) = evm.call(2300, 42, 0, x0);
 if x1 {
-    return x2
+  return x2
 } else {
-    revert x2
+  revert x2
 }
 ```
 
@@ -333,8 +391,8 @@ and logical byte snapshots add no automatic fee. Account for any source
 charges at their original logical positions. The separate source proof
 must check that schedule, including possible out-of-gas failures.
 
-Braces delimit blocks. Indentation increases four spaces per level up to
-32 spaces, so deeply nested conditions use bounded whitespace per line.
+Braces delimit blocks. Indentation increases two spaces per level up to
+16 spaces, so deeply nested conditions use bounded whitespace per line.
 The parser accepts up to 16 MiB of input, 2,097,152 post-header tokens, 1,024
 declarations and 4,096 entries per delimited list. It budgets 2,048 levels
 for nested expressions and 2,048 consecutive resource attributes on one
