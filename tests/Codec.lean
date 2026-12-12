@@ -159,3 +159,11 @@ private def guarded : High.Document :=
     .branch (.literal (.boolean true)) inner (.apply "invalid" [] [])) (.apply "stop" [] []), []⟩
 #guard guarded.printChecked.isSome
 #guard !guarded.pretty.contains (String.ofList (List.replicate 33 ' '))
+
+-- Guards omit precisely the unit arm. The inverse parser must reconstruct
+-- its position without exchanging the two conditional branches.
+#guard parse "unless true {\n    invalid\n}" = some
+  ⟨[], .branch (.literal (.boolean true)) (.literal .unit) (.apply "invalid" [] []), []⟩
+#guard parse "if true {\n    invalid\n}" = some
+  ⟨[], .branch (.literal (.boolean true)) (.apply "invalid" [] []) (.literal .unit), []⟩
+#guard (parse "unless true {\n    invalid\n} else {\n    stop\n}").isNone

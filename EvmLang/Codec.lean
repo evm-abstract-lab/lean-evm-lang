@@ -183,9 +183,18 @@ private def printExpr (path : Path) (parent : String) (single : Bool) (e : Expr)
       let args := printArgs path 0 indent xs
       application (if xs.length < 2 then "tuple" else "") args
     | .branch cond yes no =>
-      visibleText "if " ++ printExpr (0::path) indent true cond ++ visibleText " " ++
-        brace indent (printExpr (1::path) deeper false yes) ++ visibleText " else " ++
-        brace indent (printExpr (2::path) deeper false no)
+      -- A passing guard evaluates to unit. Preserve the omitted child's
+      -- identity at a zero-width span for both source projections.
+      let omitted (i : Nat) := Tape.chunk [.enter (i::path),.leave (i::path)]
+      let condition := printExpr (0::path) indent true cond ++ visibleText " "
+      match yes,no with
+      | .literal .unit,_ =>
+        visibleText "unless " ++ condition ++ omitted 1 ++ brace indent (printExpr (2::path) deeper false no)
+      | _,.literal .unit =>
+        visibleText "if " ++ condition ++ brace indent (printExpr (1::path) deeper false yes) ++ omitted 2
+      | _,_ =>
+        visibleText "if " ++ condition ++ brace indent (printExpr (1::path) deeper false yes) ++
+          visibleText " else " ++ brace indent (printExpr (2::path) deeper false no)
     | .andThen a b =>
       infixTape "&&" (printExpr (0::path) indent true a) (printExpr (1::path) indent true b)
     | .orElse a b =>
@@ -589,8 +598,14 @@ private def atomExpr (read body : Parser Expr) : Parser Expr
   | "if"::rest => do
     let (cond, yesStart) ← read rest
     let (yes, tail) ← block body yesStart
-    let (no, final) ← block body (← expect "else" tail)
-    return (.branch cond yes no, final)
+    if let "else"::more := tail then
+      let (no, final) ← block body more
+      return (.branch cond yes no, final)
+    return (.branch cond yes (.literal .unit), tail)
+  | "unless"::rest => do
+    let (cond, start) ← read rest
+    let (no, tail) ← block body start
+    return (.branch cond (.literal .unit) no, tail)
   | "while"::rest => do
     let (cond, tail) ← read rest
     let (code, final) ← block body tail
