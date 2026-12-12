@@ -16,7 +16,7 @@ between lines and ends immediately after the last expression.
 ```sh
 lake build
 lake test
-printf '%s' 'evm-lang osaka message
+printf '%s' 'evm-lang osaka message evm64
 @gas(3, 2, memory(30, 0, 32, 6), 2, 3, 3, 2, 0) return evm.keccak256(bytes.zeros(32))' > hash.evm
 lake env lean --run LangMain.lean check < hash.evm
 lake env lean --run LangMain.lean show < hash.evm
@@ -33,15 +33,26 @@ Supply an explicit `High.Input` to use a different world.
 
 The command limits the demonstration to 30 million entry gas, 128 KiB of
 calldata, 100,000 machine transitions and a 4 MiB pure byte demand budget.
-These are tool limits. The formal machine has no global gas bound.
+These are tool limits. The default file header admits fresh entries with `gas < 2^64`.
+Use `evm-lang osaka message unrestricted` to admit any natural-number
+budget. Check a budget without executing with
+`lake env lean --run LangMain.lean admit 18446744073709551616 < hash.evm`.
+The underlying formal transition system still supports all budgets.
 `Document.preview_exact` connects a successful preview to the reference
 runner. Use host resource isolation for untrusted files. The optional pure
 budget does not bound the cost of arbitrary nested EVM programs.
 
 ## One language
 
+The message body computes with typed byte strings, pure slices and explicit
+updates to a shared byte builder. A call can take an immutable payload or
+typed input and reply views. The [language reference](LANG.md#byte-values-and-shared-buffers)
+shows their different snapshot and aliasing behavior.
+
 The only syntax tree is `High.Document`. Every operation, including pure
 arithmetic, uses its expression grammar. `parseWhole` consumes the exact
 formal file. `Document.reading` is its human-readable projection.
+See [compact programs](LANG.md#compact-programs) for single-use bindings,
+checked error frames, storage header lengths and loop transfers.
 Lock the language commit and the EVM dependency with exported evidence.
 There is no dialect negotiation or compatibility parser.

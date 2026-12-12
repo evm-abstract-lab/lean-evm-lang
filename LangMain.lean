@@ -3,13 +3,16 @@ import EvmLang
 open EvmLang High EvmSemantics
 
 private def help : IO UInt32 := do
-  IO.eprintln "Usage: lake env lean --run LangMain.lean (check | show | run GAS [CALLDATA_HEX]) < file.evm"
+  IO.eprintln "Usage: lake env lean --run LangMain.lean (check | show | admit GAS | run GAS [CALLDATA_HEX]) < file.evm"
   return 2
 
 /-- A reproducible, explicitly chosen demonstration world. Applications
     supply their own Input through the Lean API. No network or source code
     is used. Tool budgets are not part of the semantics. -/
 private def runSample (d : Document) (gas : Nat) (calldata : Octets) : IO UInt32 := do
+  unless d.entryGas.admits gas do
+    IO.eprintln s!"Entry gas outside {d.entryGas.name}. No EVM outcome."
+    return 2
   if gas > 30000000 || calldata.length > 131072 then
     IO.eprintln "Demo input exceeds tool budget. No EVM outcome."
     return 2
@@ -43,6 +46,11 @@ def main (args : List String) : IO UInt32 := do
   | ["check"] =>
     IO.println "Accepted language file. Source equivalence requires a separate base proof."
     return 0
+  | ["admit", amount] =>
+    let some gas := amount.toNat? | return ← help
+    let ok := d.entryGas.admits gas
+    IO.println s!"{d.entryGas.name} {if ok then "accepted" else "rejected"}"
+    return if ok then 0 else 1
   | ["show"] =>
     IO.println d.reading
     return 0

@@ -259,8 +259,8 @@ private def badFunction (body : Expr) : Bool :=
 #guard badMain (.bind false [some 0] (num 1) (.meter [.branch 0 1 2] (op "stop" [])))
 #guard badMain (.apply "unpack_bytes" [] [bytes []])
 #guard badMain (.apply "abi.decode" [] [bytes []])
-#guard badMain (op "evm.jump" [num 7])
-#guard badMain (op "token.transfer" [num 1,num 2])
+#guard (parseRaw (header ++ "\nevm.jump(7)")).isNone
+#guard (parseRaw (header ++ "\ntoken.transfer(1, 2)")).isNone
 #guard badMain (ret (op "+" [.literal (.length 2),num 1]))
 
 -- Positive control. A pure function can compute with explicit inputs and
@@ -333,3 +333,58 @@ private def savedReply : Document :=
 #guard badMain (ret (op "reply.data" [.literal (.boolean true)]))
 #guard badMain (ret (.literal (.reply true [1])))
 #guard (High.parseWhole (High.header ++ "\nreturn reply.data(reply_literal(1, hex\"\"))")).isNone
+
+-- No raw memory name has a signature, a parseable application or a
+-- native transition, including in code that the control flow skips.
+private def forbidden := ["mload", "mstore", "mstore8", "mcopy", "msize", "calldatacopy",
+  "codecopy", "extcodecopy", "returndatacopy", "keccak256.memory", "return.memory", "revert.memory",
+  "call.memory", "callcode.memory", "staticcall.memory", "delegatecall.memory", "create.memory",
+  "create2.memory", "log0.memory", "log1.memory", "log2.memory", "log3.memory", "log4.memory"]
+
+#guard forbidden.all fun opcode =>
+  let name := "evm." ++ opcode
+  let body := mainDoc (.branch (.literal (.boolean true)) (op "stop" []) (op name [num 0]))
+  (nativeSignature name).isNone && (pureTypes name []).isNone && !body.valid &&
+    (parseRaw body.pretty).isNone && body.exportText.isNone
+
+example (s : State) (args : List Scalar) :
+    native "evm.mload" args s = none ∧ native "evm.mstore" args s = none ∧
+    native "evm.mstore8" args s = none ∧ native "evm.mcopy" args s = none := by
+  cases args <;> exact ⟨rfl,rfl,rfl,rfl⟩
+
+#guard badFunction (.seq (.setBuffer (bytes [])) (num 0))
+#guard badFunction (op "len" [.buffer])
+#guard badMain (.seq (.setBuffer (num 1)) (op "stop" []))
+#guard badMain (.seq (op "evm.call_into" [num 4,num 5,num 6,num 0,num 1,num 0,num 1]) (op "stop" []))
+
+-- Whole-value assignment and snapshot overlap. The two output halves refer
+-- to the value before and after the edit. Growth explicitly fills a gap.
+#guard test do
+  let old := Expr.var 0
+  let next := op "overlay" [.buffer, num 1, op "slice_zero_padded" [.buffer,num 0,num 3]]
+  let body := Expr.seq (.setBuffer (bytes [1,2,3,4]))
+    (.bind false [some 0] .buffer
+      (.seq (.setBuffer next) (ret (op "++" [old,op "overlay" [.buffer,num 6,bytes [5]]]))))
+  let r ← execute (mainDoc body)
+  return r.status == .finished && r.state.evm.hReturn.data == #[1,2,3,4,1,1,2,3,0,0,5]
+
+#guard test do
+  let expr := Expr.meter [.returnRange 3 (.const 0) (.const 1) (.const 0) 3] (op "stop" [])
+  let low ← execute (mainDoc expr) 2
+  let enough ← execute (mainDoc expr) 3
+  return low.state.evm.halt == .Exception .OutOfGas &&
+    enough.state.evm.halt == .Exception .InvalidMemoryAccess && enough.state.evm.gasAvailable == 3
+
+#guard test do
+  let body := Expr.seq (.setBuffer (bytes [0x01,0x02,0x03]))
+    (.bind false [some 0, some 1]
+      (op "evm.call_into" [num 5000,num 4,num 0,op "buffer.view" [num 0,num 2],op "buffer.view" [num 1,num 1]])
+      (ret (op "++" [.buffer,.var 1])))
+  let r ← execute (mainDoc body)
+  return r.status == .finished && r.state.evm.hReturn.data == #[1,1,3,1,2]
+
+-- Paying for a high-water mark does not manufacture data in the builder.
+#guard test do
+  let r ← execute (mainDoc (.meter [.memory 3 (.const 64) (.const 32) 0]
+    (ret (op "++" [.buffer,byteOf (op "resource.paid_words" [])])))) 12
+  return r.state.evm.hReturn.data == #[3] && r.state.evm.gasAvailable == 0
