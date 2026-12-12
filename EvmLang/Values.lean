@@ -446,6 +446,9 @@ private def builtin (name : String) (fs : List Field) : Option Primitive := do
     | "exact.with_bytes" => return ⟨[.bytes,.length,.bytes], [.bytes], fun
       | [.bytes xs,.length p,.bytes ys] => do return [.bytes (← Octets.replace xs p ys)]
       | _ => none⟩
+    | "bool.word" => return ⟨[.boolean], [.number], fun
+      | [.boolean b] => some [.uint (if b then 1 else 0)]
+      | _ => none⟩
     | _ => pureOp (← commonOps.lookup name)
 
 def valueSignature (name : String) (fields : List Field) : Option (List Kind × List Kind) :=

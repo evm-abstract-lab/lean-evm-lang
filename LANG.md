@@ -143,6 +143,10 @@ return pack_bytes<uint8>(x1)
   threshold they report out of gas. The exit event retains the gas at the
   start of the failing operation in either case.
 
+A comparison used as a numerical value can be made explicit with
+`bool.word(test)`. Its Boolean input produces the 256-bit word 1 for
+true and 0 for false. Conditions can consume a Boolean directly.
+
 ## ABI word reads
 
 `abi.head(i)` reads a 32-byte big-endian word starting at byte

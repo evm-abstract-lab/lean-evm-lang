@@ -116,3 +116,7 @@ private def hashZero : UInt256 :=
 
 #guard valueEval "cast" [.address] [.uint (.ofNat (2^160 + 7))] = some [.uint 7]
 #guard valueEval "cast" [.address] [.bytes [1]] = none
+
+#guard valueEval "bool.word" [] [.boolean true] = some [.uint 1]
+#guard valueEval "bool.word" [] [.boolean false] = some [.uint 0]
+#guard valueEval "bool.word" [] [.uint 1] = none
