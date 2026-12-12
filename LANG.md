@@ -131,6 +131,12 @@ return pack_bytes<uint8>(x1)
 - The main expression must have no normal result. `stop`, `invalid`,
   `return bytesExpr` and `revert bytesExpr` end the frame. The reading
   omits `-> unit` and `-> never` result annotations.
+- Exceptional exits `evm.bad_jump()`, `evm.bad_branch()` and
+  `evm.stack_underflow(minimum)` identify faults on a path that has
+  already been selected. None accepts a destination or transfers control.
+  The first two require 8 and 10 gas respectively. Below the applicable
+  threshold they report out of gas. The exit event retains the gas at the
+  start of the failing operation in either case.
 
 ## Byte values and shared buffers
 
@@ -208,6 +214,14 @@ STATICCALL and DELEGATECALL have corresponding `_into` forms. The
 `evm.emit0` through `evm.emit4` effects accept a view followed by topics.
 The `evm.log0` through `evm.log4` forms consume immutable byte strings.
 
+Use `evm.create(value, initCode)` or `evm.create2(value, initCode, salt)`
+with immutable bytes. The corresponding `evm.create_from(value, initView)`
+and `evm.create2_from(value, initView, salt)` take a view of the shared
+builder when its expansion cost matters. Both forms yield an address word
+(zero on failed creation) and the caller's return data. Entering init code
+suspends the caller until the child finishes. An exceptional parent exit
+has no result. `evm.selfdestruct(beneficiary)` ends the frame.
+
 `evm.calldata()`, `evm.code()` and `evm.returndata()` are immutable snapshots.
 `evm.accountCode(address)` also warms the accessed account. `evm.gas()`
 reads the remaining gas. `resource.paid_words()` reads the expansion
@@ -259,7 +273,9 @@ and logical byte snapshots add no automatic fee. Account for any source
 charges at their original logical positions. The separate source proof
 must check that schedule, including possible out-of-gas failures.
 
-The parser accepts up to 8 MiB of input, 1,048,576 post-header tokens, 1,024
+Braces delimit blocks. Indentation increases four spaces per level up to
+32 spaces, so deeply nested conditions use bounded whitespace per line.
+The parser accepts up to 16 MiB of input, 2,097,152 post-header tokens, 1,024
 declarations and 4,096 entries per delimited list. It budgets 2,048 levels
 for nested expressions and 2,048 consecutive resource attributes on one
 operand. Successive statements in a block share one nesting level. Parsing

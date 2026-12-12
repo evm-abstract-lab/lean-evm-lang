@@ -54,8 +54,8 @@ private def operation : String → Option Operation
   | "evm.log2" | "evm.emit2" => some (.Log ⟨2⟩)
   | "evm.log3" | "evm.emit3" => some (.Log ⟨3⟩)
   | "evm.log4" | "evm.emit4" => some (.Log ⟨4⟩)
-  | "evm.create" => some (.System .CREATE)
-  | "evm.create2" => some (.System .CREATE2)
+  | "evm.create" | "evm.create_from" => some (.System .CREATE)
+  | "evm.create2" | "evm.create2_from" => some (.System .CREATE2)
   | "evm.call" | "evm.call_into" => some (.System .CALL)
   | "evm.callcode" | "evm.callcode_into" => some (.System .CALLCODE)
   | "evm.delegatecall" | "evm.delegatecall_into" => some (.System .DELEGATECALL)
@@ -67,6 +67,8 @@ private def numericKinds (n : Nat) : List Kind := List.replicate n .number
 
 private def nativeInputs (name : String) (op : Operation) : List Kind :=
   match name with
+  | "evm.create_from" => [.number,.view]
+  | "evm.create2_from" => [.number,.view,.number]
   | "evm.call_into" | "evm.callcode_into" => [.number,.number,.number,.view,.view]
   | "evm.staticcall_into" | "evm.delegatecall_into" => [.number,.number,.view,.view]
   | "evm.emit0" | "evm.emit1" | "evm.emit2" | "evm.emit3" | "evm.emit4" =>
@@ -93,7 +95,8 @@ private def nativeOutputs (op : Operation) : List Kind :=
 def nativeSignature (name : String) : Option (List Kind × List Kind) :=
   match name with
   | "return" | "revert" => some ([.bytes],[])
-  | "stop" | "invalid" => some ([],[])
+  | "stop" | "invalid" | "evm.bad_jump" | "evm.bad_branch" => some ([],[])
+  | "evm.stack_underflow" => some ([.number],[])
   | "resource.paid_words" => some ([],[.number])
   | "evm.accountCode" => some ([.number],[.bytes])
   | "evm.calldata" | "evm.code" | "evm.returndata" => some ([],[.bytes])
@@ -183,6 +186,12 @@ private def finish (s : State) (halt : HaltKind) (data : ByteArray) : NativeResu
   let t := {s with halt, hReturn := data}
   (t,[],observeExit t)
 
+/-- A terminal fault still checks the source instruction's gas threshold.
+    The reference exception records the gas at the start of the instruction,
+    including when the base check succeeds but the instruction then fails. -/
+private def checkedFault (s : State) (minimum : Nat) (reason : ExecutionException) : NativeResult :=
+  finish s (.Exception (if minimum ≤ s.gasAvailable then reason else .OutOfGas)) s.hReturn
+
 /-- Execute at a running, ordinary top frame. Only the structured program
     selects the operation. A type/arity error yields none, never a forged
     EVM failure. Check callStack before taking another high-language step. -/
@@ -190,6 +199,10 @@ def native (name : String) (args : List Scalar) (s : State) : Option NativeResul
   match name, args with
   | "stop", [] => some (finish s .Success .empty)
   | "invalid", [] => some (finish s (.Exception .InvalidInstruction) s.hReturn)
+  | "evm.bad_jump", [] => some (checkedFault s (Gas.baseCost .Osaka .JUMP) .BadJumpDestination)
+  | "evm.bad_branch", [] => some (checkedFault s (Gas.baseCost .Osaka .JUMPI) .BadJumpDestination)
+  | "evm.stack_underflow", [minimum] => do
+    return checkedFault s (← minimum.numeric).toNat .StackUnderflow
   | "return", [.bytes data] => some (finish s .Returned ⟨data.toArray⟩)
   | "revert", [.bytes data] => some (finish s .Reverted ⟨data.toArray⟩)
   | "resource.paid_words", [] => some (s,[.uint s.activeWords],[])

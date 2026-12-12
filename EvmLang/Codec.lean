@@ -126,8 +126,13 @@ private def resultType (ks : List Ty) : Piece :=
 
 private def visibleText (text : String) : Tape := .chunk [.visible text]
 
+/-- A chain of guards can contain hundreds of nested blocks. Bound the
+    whitespace per line independently of the nesting limit of the parser. -/
+private def deeperIndent (indent : String) : String :=
+  if indent.utf8ByteSize < 32 then indent ++ "    " else indent
+
 private def brace (indent : String) (body : Tape) : Tape :=
-  visibleText ("{\n" ++ indent ++ "    ") ++ body ++ visibleText ("\n" ++ indent ++ "}")
+  visibleText ("{\n" ++ deeperIndent indent) ++ body ++ visibleText ("\n" ++ indent ++ "}")
 
 private def infixTape (op : String) (a b : Tape) : Tape :=
   visibleText "(" ++ a ++ visibleText (" " ++ op ++ " ") ++ b ++ visibleText ")"
@@ -159,8 +164,8 @@ mutual
     root or inside an existing block simply prints one expression per line. -/
 private def printExpr (path : Path) (parent : String) (single : Bool) (e : Expr) : Tape :=
   let grouped := single && isBlock e
-  let indent := if grouped then parent ++ "    " else parent
-  let deeper := indent ++ "    "
+  let indent := if grouped then deeperIndent parent else parent
+  let deeper := deeperIndent indent
   let rest := visibleText (";\n" ++ indent)
   let content : Tape := match e with
     | .literal v => visibleText (literal v)
@@ -271,11 +276,16 @@ theorem Document.render_pieces (d : Document) (formal : Bool) :
 def Document.pretty (d : Document) := d.render true
 def Document.reading (d : Document) := d.render false
 
+/-- Keep the shared parent tails from the printer. Materializing every path
+    from the root would copy a quadratic number of list cells for a chain
+    of bindings. Use `path` to obtain the public root-to-node address. -/
 structure Span where
-  path : Path
+  reversePath : Path
   first : Nat
   past : Nat
   deriving Repr, DecidableEq
+
+def Span.path (s : Span) : Path := s.reversePath.reverse
 
 structure Located where
   text : String
@@ -285,11 +295,11 @@ structure Located where
 /-- Count visible bytes in the selected projection, never reuse offsets
     from the formal document after hiding an attribute. Meter and operand
     spans can coincide in the reading while keeping distinct identities. -/
-private def positions (formal : Bool) (pieces : List Piece) : List Span := Id.run do
+private def positions (formal : Bool) (raw : List Piece) : List Span := Id.run do
   let mut offset := 0
   let mut stack : List Nat := []
   let mut spans : List Span := []
-  for item in pieces do
+  for item in raw do
     match item with
     | .enter _ => stack := offset :: stack
     | .leave path =>
@@ -300,7 +310,7 @@ private def positions (formal : Bool) (pieces : List Piece) : List Span := Id.ru
   return spans.reverse
 
 def Document.located (d : Document) (formal : Bool) : Located :=
-  ⟨d.render formal, positions formal d.pieces⟩
+  ⟨d.render formal, positions formal d.rawPieces⟩
 
 @[simp] theorem Document.located_pretty (d : Document) : (d.located true).text = d.pretty := rfl
 @[simp] theorem Document.located_reading (d : Document) : (d.located false).text = d.reading := rfl
@@ -309,9 +319,8 @@ def Document.located (d : Document) (formal : Bool) : Located :=
     reuse the same paths and preserve the independent byte offsets. -/
 def Document.projections (d : Document) : Located × Located :=
   let raw := d.rawPieces
-  let marked := raw.map forward
-  (⟨String.join (raw.map (Piece.text true)),positions true marked⟩,
-   ⟨String.join (raw.map (Piece.text false)),positions false marked⟩)
+  (⟨String.join (raw.map (Piece.text true)),positions true raw⟩,
+   ⟨String.join (raw.map (Piece.text false)),positions false raw⟩)
 
 theorem Document.projections_exact (d : Document) : d.projections = (d.located true,d.located false) := rfl
 
@@ -635,8 +644,8 @@ private def Statement.wrap (body : Expr) : Statement → Expr
   | .bind writable names value => .bind writable names value body
   | .discard value => .seq value body
 
-private def maxDocumentBytes := 8 * 1024 * 1024
-private def maxTokens := 1048576
+private def maxDocumentBytes := 16 * 1024 * 1024
+private def maxTokens := 2097152
 private def maxNesting := 2048
 
 private def statements (read blockBody : Parser Expr) : Nat → List Statement → Parser Expr

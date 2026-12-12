@@ -108,3 +108,29 @@ private def check (b : Option Bool) := b.getD false
 #guard check do
   let s := {initial with executionEnv := {initial.executionEnv with code := ⟨#[0x61,0x42]⟩}}
   return (nestedNext s).stack.head? == some 0x4200
+
+-- Exercise the native argument adapter and event boundary as consumed by
+-- a parsed document, including exceptional exits before an effect succeeds.
+#guard check do
+  let (t,[],[.attempt ..,.enter ..]) ← native "evm.create_from" [.uint 0,.view 0 0] initial | none
+  let (u,[],[]) ← nested "evm.create_from" t | none
+  let (v,[.uint a,.bytes data],[.resume ..]) ← nested "evm.create_from" u | none
+  return a != 0 && data.isEmpty && v.callStack.isEmpty
+#guard check do
+  let (s,[],[.attempt ..,.exit ..]) ← native "evm.create2_from" [.uint 0,.view 0 1,.uint 4]
+    {initial with gasAvailable := 0} | none
+  return s.halt == .Exception .OutOfGas
+#guard (native "evm.create_from" [.uint 0,.bytes []] initial).isNone
+#guard (native "evm.create2_from" [.uint 0,.view 0 0] initial).isNone
+
+private def fault (name : String) (args : List Scalar) (minimum : Nat) (reason : ExecutionException) :=
+  check do
+    let (t,[],[.exit ..]) ← native name args {initial with gasAvailable := minimum-1} | none
+    let (u,[],[.exit ..]) ← native name args {initial with gasAvailable := minimum} | none
+    return t.halt == .Exception .OutOfGas && u.halt == .Exception reason &&
+      t.gasAvailable == minimum-1 && u.gasAvailable == minimum
+
+#guard fault "evm.bad_jump" [] 8 .BadJumpDestination
+#guard fault "evm.bad_branch" [] 10 .BadJumpDestination
+#guard fault "evm.stack_underflow" [.uint 3] 3 .StackUnderflow
+#guard (native "evm.bad_jump" [.uint 3] initial).isNone

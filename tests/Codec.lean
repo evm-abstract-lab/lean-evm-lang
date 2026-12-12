@@ -142,3 +142,20 @@ private def buffered := "mut buffer = hex\"\";\nbuffer = overlay(buffer, 1, hex\
 #guard (parse "mut buffer = hex\"01\";\nreturn buffer").isNone
 #guard (parse "mut buffer = hex\"\";\nstop").isNone
 #guard (parse "mut buffer = hex\"\";\nmut buffer = hex\"\";\nreturn buffer").isNone
+
+
+-- A non-palindromic path exercises the public order of the provenance API.
+private def fallthrough : High.Document :=
+  ⟨[], .branch (.literal (.boolean true)) (.apply "evm.bad_branch" [] [])
+    (.meter [.fixed 10] (.apply "stop" [] [])), []⟩
+#guard (fallthrough.located true).spans.map Span.path =
+  [[0,0],[0,1],[0,2,0],[0,2],[0]]
+#guard (fallthrough.located false).spans.map Span.path =
+  [[0,0],[0,1],[0,2,0],[0,2],[0]]
+#guard fallthrough.printChecked.isSome
+
+private def guarded : High.Document :=
+  ⟨[], (List.range 24).foldl (fun inner _ =>
+    .branch (.literal (.boolean true)) inner (.apply "invalid" [] [])) (.apply "stop" [] []), []⟩
+#guard guarded.printChecked.isSome
+#guard !guarded.pretty.contains (String.ofList (List.replicate 33 ' '))
