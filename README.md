@@ -40,6 +40,11 @@ budget does not bound the cost of arbitrary nested EVM programs.
 
 ## One language
 
+The message body computes with typed byte strings, pure slices and explicit
+updates to a shared byte builder. A call can take an immutable payload or
+typed input and reply views. The [language reference](LANG.md#byte-values-and-shared-buffers)
+shows their different snapshot and aliasing behavior.
+
 The only syntax tree is `High.Document`. Every operation, including pure
 arithmetic, uses its expression grammar. `parseWhole` consumes the exact
 formal file. `Document.reading` is its human-readable projection.

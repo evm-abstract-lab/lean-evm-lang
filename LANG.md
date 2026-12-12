@@ -49,7 +49,7 @@ decompiler or input bytecode.
 
 - Begin with `evm-lang osaka message` and a single LF. An optional
   `@code(hex"…")` line supplies explicit code **as data**, for example to
-  `evm.codesize()` and `evm.codecopy(...)`. Its default is empty. The main
+  `evm.codesize()` and the immutable `evm.code()` snapshot. Its default is empty. The main
   expression is never dispatched by looking up an opcode in that field.
 - The file has zero or more `fn` definitions, each followed by a blank
   line, then one main expression. Blocks use four spaces per level.
@@ -57,7 +57,10 @@ decompiler or input bytecode.
   trailing semicolon, space or final newline, including when copying a
   fenced example from this page.
 - Local names are `x0`, `x1`, … and functions are `f0`, `f1`, ….
-  Natural and unsigned literals use canonical decimal. Bytes use pairs
+  Natural lengths and small unsigned words use decimal. Unsigned words
+  from 65,536 through 2^256 − 1 use minimal lowercase `0x` hexadecimal,
+  so selectors, address masks and digests can be compared to disassembly.
+  Bytes use pairs
   of lowercase hexadecimal digits inside `hex"…"`. Empty bytes are `hex""`.
 - Each infix operation has its own parentheses, e.g.
   `((x0 + 1) << 8)`. Primitive arguments and field lists use comma-space
@@ -129,6 +132,37 @@ return pack_bytes<uint8>(x1)
   `return bytesExpr` and `revert bytesExpr` end the frame. The reading
   omits `-> unit` and `-> never` result annotations.
 
+## Byte values and shared buffers
+
+A message with a shared byte builder declares `mut buffer = hex"";` once
+before its main expression. Each assignment replaces that binding with a
+new byte string. The RHS evaluates first, so overlapping copies always
+read the old value. A local `let` retains the snapshot it captured. Use
+local immutable byte values whenever the data is already known.
+
+```text
+evm-lang osaka message
+mut buffer = hex"";
+buffer = overlay(buffer, 0, pack_bytes<uint256>(evm.callvalue()));
+let x0 = buffer;
+buffer = overlay(buffer, 1, hex"ff");
+return (x0 ++ buffer)
+```
+
+`overlay(base, start, data)` returns the complete updated value. It keeps
+the old suffix, fills gaps with zeros and grows to fit nonempty data.
+An empty overlay preserves the value at any start. `with_bytes` checks
+that the whole edit fits the existing value. A frame can unpack a typed
+word from a slice, hash the slice, or return bytes directly. Assertions
+about a previous write require separate producer evidence.
+
+`BufferView` denotes a shared range in the named builder. A
+`buffer.view(start, count)` expression records its two bounds and an
+interaction resolves the view against the current builder. The full
+snapshot and a view therefore have different types. The view keeps an
+unmaterialized range available even for a failing call with a huge input.
+Pure function bodies cannot read or reassign the message builder.
+
 ## Data and effects
 
 ```text
@@ -166,9 +200,19 @@ if x1 {
 An explicit selector prefixes the application binary interface (ABI)
 encoding. `evm.call(gas, target, value, data)` yields the success bit and
 complete immutable return-data snapshot, even on failure. The explicit
-`if` here propagates failure. `evm.call.memory` takes the seven EVM operands
-and preserves the actual output-memory window. `evm.gas()` remains visible
-because the computation reads the remaining gas.
+`if` here propagates failure. When both the input and the reply destination
+are live, `evm.call_into(gas, target, value, inputView, outputView)` takes
+two typed builder views. It installs at most the reply prefix that fits,
+preserves any untouched suffix and returns the full reply. CALLCODE,
+STATICCALL and DELEGATECALL have corresponding `_into` forms. The
+`evm.emit0` through `evm.emit4` effects accept a view followed by topics.
+The `evm.log0` through `evm.log4` forms consume immutable byte strings.
+
+`evm.calldata()`, `evm.code()` and `evm.returndata()` are immutable snapshots.
+`evm.accountCode(address)` also warms the accessed account. `evm.gas()`
+reads the remaining gas. `resource.paid_words()` reads the expansion
+high-water mark as a word count. It may differ from the materialized length
+of the builder even when no values are ever assigned.
 
 Binding both outputs to a single name, as in
 `let x1 = evm.call(2300, 42, 0, x0)`, keeps a `CallResult`. Use
@@ -189,7 +233,7 @@ an interaction event.
 
 See [Values.lean](EvmLang/Values.lean) for pure primitives and
 [Native.lean](EvmLang/Native.lean) for environmental reads, storage,
-memory, logs, calls and creation.
+logs, account reads, calls and creation.
 
 ## Resource rules and validation
 
@@ -204,6 +248,9 @@ A rule can read a local operand without performing a hidden EVM operation.
 | `amount(x0)` | Pay a numeric or length local. |
 | `branch(x0, 3, 2)` | Select a fixed payment using a Boolean local. |
 | `memory(30, x0, x1, 6)` | Base, offset, size and rate per rounded-up 32 bytes, plus expansion from the current high-water mark. |
+| `ranges(3, x0, x1, x2, 3)` | One expansion and copying charge for two overlapping or disjoint regions of length x2. |
+| `reply_range(3, x0, x1, x2, 3)` | Check base gas, validate the reply range starting at x1, then price the destination x0 and copy. |
+| `account_range(100, x0, x1, x2, 3)` | Include the cold surcharge for x0 in the expansion and copy price before reading its code. |
 | `exponent(10, x0)` | Base plus the Osaka exponent-byte cost. |
 
 The native effect rules perform their own EVM charges. Avoid double
@@ -212,7 +259,7 @@ and logical byte snapshots add no automatic fee. Account for any source
 charges at their original logical positions. The separate source proof
 must check that schedule, including possible out-of-gas failures.
 
-The parser accepts up to 8 MiB of input, 524,288 post-header tokens, 1,024
+The parser accepts up to 8 MiB of input, 1,048,576 post-header tokens, 1,024
 declarations and 4,096 entries per delimited list. It budgets 2,048 levels
 for nested expressions and 2,048 consecutive resource attributes on one
 operand. Successive statements in a block share one nesting level. Parsing

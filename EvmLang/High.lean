@@ -17,12 +17,16 @@ inductive Operand where
   | var (name : Nat)
   deriving Repr, DecidableEq
 
-/-- A list is an ordered set of checkpoints. Each dynamic constructor is ONE
-    atomic check. An empty memory window ignores its offset. -/
+/-- Each fee in the ordered list is an atomic checkpoint. Expansion
+    ignores the offset of an empty range. Bounds checks on a returndata
+    slice still apply to its start. -/
 inductive Fee where
   | fixed (cost : Nat)
   | amount (cost : Operand)
   | memory (base : Nat) (offset size : Operand) (perWord : Nat)
+  | returnRange (base : Nat) (dst source size : Operand) (perWord : Nat)
+  | accountRange (base : Nat) (owner dst size : Operand) (perWord : Nat)
+  | ranges (base : Nat) (first second size : Operand) (perWord : Nat)
   | exponent (base : Nat) (power : Operand)
   | branch (test : Nat) (yes no : Nat)
   deriving Repr, DecidableEq
@@ -33,6 +37,10 @@ inductive Fee where
 inductive Expr where
   | literal (value : Scalar)
   | var (name : Nat)
+  /-- One frame-local mutable bytes binding, initially the empty string.
+      Reading copies its value. Assignment replaces it as a whole. -/
+  | buffer
+  | setBuffer (value : Expr)
   | bind (mutable : Bool) (names : List (Option Nat)) (value body : Expr)
   | assign (name : Nat) (value : Expr)
   | seq (first next : Expr)
@@ -63,6 +71,14 @@ def Expr.decEq : (a b : Expr) → Decidable (a = b)
     cases b <;> try exact isFalse (by intro e; contradiction)
     rename_i b0
     exact decidable_of_iff _ (Iff.of_eq (Expr.var.injEq a0 b0)).symm
+  | .buffer, b => by
+    cases b <;> try exact isFalse (by intro e; contradiction)
+    exact isTrue rfl
+  | .setBuffer a, b => by
+    cases b <;> try exact isFalse (by intro e; contradiction)
+    rename_i v
+    letI : Decidable (a = v) := Expr.decEq a v
+    exact decidable_of_iff _ (Iff.of_eq (Expr.setBuffer.injEq a v)).symm
   | .bind a0 a1 a2 a3, b => by
     cases b <;> try exact isFalse (by intro e; contradiction)
     rename_i b0 b1 b2 b3
@@ -176,7 +192,7 @@ structure Func where
 structure Document where
   functions : List Func
   body : Expr
-  /-- Explicit code-as-data for CODESIZE and CODECOPY. Never executed. -/
+  /-- Explicit code-as-data for evm.codesize and evm.code. Never executed. -/
   code : Octets := []
   deriving Repr, DecidableEq
 

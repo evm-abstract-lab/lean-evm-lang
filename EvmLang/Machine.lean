@@ -49,6 +49,7 @@ inductive Kont where
   | bind (names : List (Option Nat)) (body : Expr)
   | assign (name : Nat)
   | pop (count : Nat)
+  | setBuffer
   | next (e : Expr)
   | choose (yes no : Expr)
   | collect (t : Target) (rev : List Scalar) (rest : List Expr)
@@ -114,6 +115,8 @@ private def beginExpr (m : Machine) (e : Expr) : Transition := do
   match e with
   | .literal v => silent (m.resume (.values [v]))
   | .var n => silent (m.resume (.values [← m.locals.lookup n]))
+  | .buffer => silent (m.resume (.values [.bytes m.evm.memory.data.toList]))
+  | .setBuffer e => silent (m.push .setBuffer e)
   | .bind _ ns v body => silent (m.push (.bind ns body) v)
   | .assign n v => silent (m.push (.assign n) v)
   | .seq a b => silent (m.push (.next b) a)
@@ -149,6 +152,9 @@ private def deliver (m : Machine) (k : Kont) (vs : List Scalar) : Transition := 
     let [v] := vs | none
     silent {m with locals := ← replaceLocal n v m.locals, control := .values [.unit]}
   | .pop n => silent {m with locals := m.locals.drop n, control := .values vs}
+  | .setBuffer =>
+    let [.bytes data] := vs | none
+    silent {m with evm := {m.evm with memory := ⟨data.toArray⟩}, control := .values [.unit]}
   | .next e => silent (m.resume (.eval e))
   | .choose yes no =>
     let [.boolean b] := vs | none

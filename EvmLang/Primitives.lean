@@ -17,7 +17,7 @@ inductive Op where
   deriving Repr, DecidableEq
 
 inductive Kind where
-  | number | boolean | bytes | length | reply | unit
+  | number | boolean | bytes | length | view | reply | unit
   deriving Repr, DecidableEq, BEq
 
 def ScalarKind : Scalar → Kind
@@ -25,6 +25,7 @@ def ScalarKind : Scalar → Kind
   | .boolean _ => .boolean
   | .bytes _ => .bytes
   | .length _ => .length
+  | .view .. => .view
   | .reply .. => .reply
   | .unit => .unit
 

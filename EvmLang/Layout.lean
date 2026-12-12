@@ -14,6 +14,9 @@ inductive Scalar where
   | bytes (xs : Octets)
   /-- Exact byte length. Conversion back to an EVM operand needs a fit check. -/
   | length (n : Nat)
+  /-- A view refers to the explicitly shared byte builder at the use site.
+      A bytes value obtained from it is an immutable snapshot. -/
+  | view (offset count : UInt256)
   /-- Immutable outcome of a completed interaction. Capturing this pair
       neither reexecutes the call nor copies the current return buffer. -/
   | reply (success : Bool) (data : Octets)

@@ -55,7 +55,7 @@ private def check (b : Option Bool) := b.getD false
 
 -- The logical log's scratch buffer must not modify actual memory.
 #guard check do
-  let (t,_,_) ← native "evm.mstore8" [.uint 0,.uint 0xaa] initial
+  let t := {initial with memory := ⟨#[0xaa]⟩,activeWords := 1}
   let (u,_,[.log entry]) ← native "evm.log1" [.bytes [1,2],.uint 42] t | none
   return t.memory == u.memory && t.activeWords == u.activeWords &&
     entry.data.data == #[1,2] && entry.topics == #[42]
@@ -68,17 +68,16 @@ private def check (b : Option Bool) := b.getD false
 -- Identity precompile. A two-byte reply survives a one-byte physical
 -- output window. A logical call instead leaves that same memory untouched.
 #guard check do
-  let (m,_,_) ← native "evm.mstore8" [.uint 0,.uint 0xaa] initial
-  let (s,_,_) ← native "evm.mstore8" [.uint 1,.uint 0xbb] m
+  let s := {initial with memory := ⟨#[0xaa,0xbb]⟩, activeWords := 1}
   let (t,[],[.attempt req _,.enter _ gas _]) ←
-    native "evm.call.memory" ([5000,4,0,0,2,0,1].map Scalar.uint) s | none
-  let (u,[],[]) ← nested "evm.call.memory" t | none
-  let (v,[.boolean ok,.bytes data],[.resume ..]) ← nested "evm.call.memory" u | none
+    native "evm.call_into" [.uint 5000,.uint 4,.uint 0,.view 0 2,.view 1 1] s | none
+  let (u,[],[]) ← nested "evm.call_into" t | none
+  let (v,[.boolean ok,.bytes data],[.resume ..]) ← nested "evm.call_into" u | none
   let (x,_,_) ← native "evm.call" [.uint 5000,.uint 4,.uint 0,.bytes [0xcc,0xdd]] v
   let (y,_,_) ← nested "evm.call" x
   let (z,[.boolean ok',.bytes data'],[.resume ..]) ← nested "evm.call" y | none
   return gas == 5000 && req.outcome == .entered && ok && ok' &&
-    data == [0xaa,0xbb] && data' == [0xcc,0xdd] && z.memory == s.memory &&
+    data == [0xaa,0xbb] && data' == [0xcc,0xdd] && v.memory.data == #[0xaa,0xaa] && z.memory == v.memory &&
     z.activeWords == s.activeWords && z.returnData.data == #[0xcc,0xdd]
 
 -- Child: PUSH1 7 PUSH0 SSTORE PUSH0 PUSH0 REVERT. The storage event remains

@@ -1,4 +1,4 @@
-import EvmLang.Codec
+import EvmLang.Check
 
 open EvmLang EvmLang.High
 
@@ -80,6 +80,42 @@ private def sample : High.Document := {
 #guard (parse (EvmSemantics.UInt256.size.repr)).isNone
 #guard High.parseRaw ("evm-lang/unknown osaka message\nstop") = none
 
+-- Check the numeric token in both document projections, including the
+-- boundary, a selector, an address-sized mask and a full-width digest.
+private def uintSamples : High.Document :=
+  ⟨[], .tuple [.literal (.uint 0), .literal (.uint 65535), .literal (.uint 65536),
+    .literal (.uint 0xa9059cbb), .literal (.uint 0xffffffffffffffffffffffffffffffffffffffff),
+    .literal (.uint 0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470),
+    .literal (.uint 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff)], []⟩
+
+private def uintText :=
+  "(0, 65535, 0x10000, 0xa9059cbb, 0xffffffffffffffffffffffffffffffffffffffff, " ++
+  "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470, " ++
+  "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff)"
+
+#guard uintSamples.reading = uintText
+#guard parse uintText = some uintSamples
+#guard (parse "65536").isNone
+#guard (parse "0xffff").isNone
+#guard (parse "0x010000").isNone
+#guard (parse "0xA9059CBB").isNone
+#guard (parse "0X10000").isNone
+#guard (parse "0x").isNone
+#guard (parse "0x1000g").isNone
+#guard (parse ("0x1" ++ String.ofList (List.replicate 64 '0'))).isNone
+#guard (parse ("0x" ++ String.ofList (List.replicate 4096 'f'))).isNone
+
+-- Other numeric grammars and byte strings retain their original spelling.
+#guard (parse ("let x65536 = @gas(65536, memory(3, 65536, 65536, 0)) 0x10000;\n" ++
+  "(x65536, length(65536), int256(65536), hex\"010000\")")).isSome
+#guard (parse "@gas(0x10000) 0").isNone
+
+private def viewSample : High.Document := ⟨[], .literal (.view 65536 65537), []⟩
+#guard viewSample.reading.endsWith "view_literal(65536, 65537)"
+#guard parseRaw viewSample.pretty = some viewSample
+#guard (parseRaw (viewSample.pretty.replace "65536" "0x10000")).isNone
+#guard (parseRaw (viewSample.pretty.replace "65537" EvmSemantics.UInt256.size.repr)).isNone
+
 -- Syntactic budgets bound individual lists and expression depth. Large
 -- code-as-data literals do not consume one parser recursion per token.
 private def tupleOf (n : Nat) := "(" ++ String.intercalate ", " (List.replicate n "1") ++ ")"
@@ -98,3 +134,11 @@ private def tupleOf (n : Nat) := "(" ++ String.intercalate ", " (List.replicate 
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 3500000 in
 example : parse hashText = some fixedHash := by decide +kernel
+
+
+private def buffered := "mut buffer = hex\"\";\nbuffer = overlay(buffer, 1, hex\"aabb\");\nreturn buffer"
+#guard (High.parseWhole (High.header ++ "\n" ++ buffered)).isSome
+#guard (parse "return buffer").isNone
+#guard (parse "mut buffer = hex\"01\";\nreturn buffer").isNone
+#guard (parse "mut buffer = hex\"\";\nstop").isNone
+#guard (parse "mut buffer = hex\"\";\nmut buffer = hex\"\";\nreturn buffer").isNone

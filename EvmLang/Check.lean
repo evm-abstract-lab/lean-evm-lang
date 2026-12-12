@@ -22,6 +22,7 @@ def Fee.valid (vars : Bindings) : Fee → Bool
   | .fixed _ => true
   | .amount n | .exponent _ n => operandType vars n
   | .memory _ o n _ => operandType vars o && operandType vars n
+  | .ranges _ a b n _ | .returnRange _ a b n _ | .accountRange _ a b n _ => operandType vars a && operandType vars b && operandType vars n
   | .branch x _ _ => (vars.lookup x).any (·.1 == .boolean)
 
 private def Context.withVar (c : Context) (n : Nat) (k : Ty) (writable : Bool) : Context :=
@@ -70,6 +71,11 @@ mutual
 def infer (c : Context) : Expr → Option (List Ty)
   | .literal v => some [Pure.ScalarKind v]
   | .var n => return [(← c.vars.lookup n).1]
+  | .buffer => if c.effectful then some [.bytes] else none
+  | .setBuffer e => do
+    guard c.effectful
+    guard ((← infer c e) == [.bytes])
+    return [.unit]
   | .bind mutability names value body => do
     let types ← infer c value
     infer (← c.bind names types mutability) body

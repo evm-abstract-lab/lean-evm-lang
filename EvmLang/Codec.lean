@@ -1,4 +1,5 @@
-import EvmLang.High
+import EvmLang.Declarations
+import EvmLang.Native
 
 /-!
 Canonical structured syntax and a lossless printing boundary.
@@ -21,6 +22,7 @@ private def kindName : Ty → String
   | .length => "length"
   | .boolean => "bool"
   | .bytes => "bytes"
+  | .view => "BufferView"
   | .reply => "CallResult"
   | .unit => "unit"
 
@@ -35,14 +37,21 @@ private def fieldName : Field → String
 private def layout (fields : List Field) : String :=
   if fields.isEmpty then "" else "<" ++ String.intercalate ", " (fields.map fieldName) ++ ">"
 
+/-- Short unsigned operands stay decimal. Larger words use the minimal
+    lowercase hexadecimal spelling, including odd digit counts. -/
+private def uintLiteral (n : UInt256) : String :=
+  if n.toNat < 65536 then n.toNat.repr
+  else String.ofList ('0' :: 'x' :: Nat.toDigits 16 n.toNat)
+
 private def literal : Scalar → String
-  | .uint n => n.toNat.repr
+  | .uint n => uintLiteral n
   | .sint n => "int256(" ++ toString n.toSignedNat ++ ")"
   | .bytes bs => "hex\"" ++ String.ofList (hexChars bs) ++ "\""
   | .boolean b => toString b
   | .length n => "length(" ++ n.repr ++ ")"
   | .reply ok data =>
     "reply_literal(" ++ toString ok ++ ", hex\"" ++ String.ofList (hexChars data) ++ "\")"
+  | .view p n => "view_literal(" ++ p.toNat.repr ++ ", " ++ n.toNat.repr ++ ")"
   | .unit => "()"
 
 private def operand : Operand → String
@@ -54,6 +63,12 @@ private def fee : Fee → String
   | .amount n => "amount(" ++ operand n ++ ")"
   | .memory base p n per =>
     "memory(" ++ String.intercalate ", " [base.repr, operand p, operand n, per.repr] ++ ")"
+  | .returnRange base a b n rate =>
+    "reply_range(" ++ String.intercalate ", " [base.repr, operand a, operand b, operand n, rate.repr] ++ ")"
+  | .accountRange base a b n rate =>
+    "account_range(" ++ String.intercalate ", " [base.repr, operand a, operand b, operand n, rate.repr] ++ ")"
+  | .ranges base a b n rate =>
+    "ranges(" ++ String.intercalate ", " [base.repr, operand a, operand b, operand n, rate.repr] ++ ")"
   | .exponent base power => "exponent(" ++ base.repr ++ ", " ++ operand power ++ ")"
   | .branch v a b => "branch(" ++ String.intercalate ", " [localName v, a.repr, b.repr] ++ ")"
 
@@ -150,6 +165,8 @@ private def printExpr (path : Path) (parent : String) (single : Bool) (e : Expr)
   let content : Tape := match e with
     | .literal v => visibleText (literal v)
     | .var n => visibleText (localName n)
+    | .buffer => visibleText "buffer"
+    | .setBuffer value => visibleText "buffer = " ++ printExpr (0::path) indent true value
     | .bind mutable names value body =>
       visibleText ((if mutable then "mut " else "let ") ++ bindNames names ++ " = ") ++
         printExpr (0::path) indent true value ++ rest ++ printExpr (1::path) indent false body
@@ -203,9 +220,31 @@ private def printFunctions (index : Nat) : List Func → Tape
       resultType f.result, .visible " "]) ++ brace "" (printExpr [index] "    " false f.body) ++
       visibleText "\n\n" ++ printFunctions (index+1) fs
 
+mutual
+/-- The byte builder is a reserved mutable binding in the main expression.
+    Emit its empty initial value exactly once when a program uses it. -/
+private def usesBuffer : Expr → Bool
+  | .buffer | .setBuffer _ | .literal (.view ..) => true
+  | .bind _ _ v body | .seq v body | .andThen v body | .orElse v body | .whileDo v body
+  | .forIn _ v body | .builder _ v body => usesBuffer v || usesBuffer body
+  | .branch cond yes no => usesBuffer cond || usesBuffer yes || usesBuffer no
+  | .apply name _ args => name == "buffer.view" || argsUseBuffer args
+  | .invoke _ args | .tuple args => argsUseBuffer args
+  | .assign _ v | .loop _ v | .exitLoop v | .meter _ v => usesBuffer v
+  | .literal _ | .var _ | .nextIter => false
+termination_by structural e => e
+
+private def argsUseBuffer : List Expr → Bool
+  | [] => false
+  | x::xs => usesBuffer x || argsUseBuffer xs
+termination_by structural xs => xs
+end
+
 private def Document.rawPieces (d : Document) : List Piece :=
   let data := if d.code.isEmpty then "" else "@code(" ++ literal (.bytes d.code) ++ ")\n"
-  flatten ((Tape.chunk [.hidden (header ++ "\n" ++ data)]) ++ printFunctions 1 d.functions ++ printExpr [0] "" false d.body)
+  let start := if usesBuffer d.body || d.functions.any (fun f => usesBuffer f.body) then visibleText "mut buffer = hex\"\";\n" else Tape.chunk []
+  flatten (Tape.chunk [.hidden (header ++ "\n" ++ data)] ++ printFunctions 1 d.functions ++
+    start ++ printExpr [0] "" false d.body)
 
 /-- Children cons onto the reverse path in the traversal. External paths
     keep their original root-to-leaf order. A text-only caller never has to
@@ -349,6 +388,7 @@ private def readKind : String → Option Ty
   | "bytes" => some .bytes
   | "bool" => some .boolean
   | "length" => some .length
+  | "BufferView" => some .view
   | "CallResult" => some .reply
   | "unit" => some .unit
   | _ => none
@@ -378,6 +418,12 @@ private def readFee : Parser Fee
   | "amount"::"("::n::")"::rest => return (.amount (← readOperand n), rest)
   | "memory"::"("::a::","::p::","::n::","::b::")"::rest =>
     return (.memory (← decimal a) (← readOperand p) (← readOperand n) (← decimal b), rest)
+  | "reply_range"::"("::base::","::a::","::b::","::n::","::rate::")"::rest =>
+    return (.returnRange (← decimal base) (← readOperand a) (← readOperand b) (← readOperand n) (← decimal rate),rest)
+  | "account_range"::"("::base::","::a::","::b::","::n::","::rate::")"::rest =>
+    return (.accountRange (← decimal base) (← readOperand a) (← readOperand b) (← readOperand n) (← decimal rate),rest)
+  | "ranges"::"("::base::","::a::","::b::","::n::","::rate::")"::rest =>
+    return (.ranges (← decimal base) (← readOperand a) (← readOperand b) (← readOperand n) (← decimal rate),rest)
   | "exponent"::"("::a::","::n::")"::rest =>
     return (.exponent (← decimal a) (← readOperand n), rest)
   | "branch"::"("::v::","::a::","::b::")"::rest =>
@@ -396,13 +442,78 @@ private def readSigned (s : String) : Option Scalar := do
   guard (-(2^255 : Int) ≤ z && z < (2^255 : Int))
   return .sint (UInt256.ofSignedInt z)
 
+private def hexDigit (c : Char) : Option Nat :=
+  if c.isDigit then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (10 + (c.toNat - 'a'.toNat)) else none
+
+private def hexStep (acc : Nat) (c : Char) : Option Nat :=
+  return 16 * acc + (← hexDigit c)
+
+private def readUint (s : String) : Option UInt256 := do
+  let n ← match s.toList with
+    | '0'::'x'::digits => do
+      guard (!digits.isEmpty && digits.length ≤ 64)
+      digits.foldlM hexStep 0
+    | digits => do
+      guard (digits.length ≤ 5)
+      let n ← decimal s
+      guard (n < 65536)
+      pure n
+  guard (n < UInt256.size)
+  return .ofNat n
+
+private theorem hexDigits_roundtrip (n : Nat) :
+    (Nat.toDigits 16 n).foldlM hexStep 0 = some n := by
+  have inverse {k : Nat} (hk : k < 16) : hexDigit k.digitChar = some k := by
+    have all : ∀ k : Fin 16, hexDigit k.val.digitChar = some k.val := by decide
+    exact all ⟨k,hk⟩
+  induction n using Nat.base_induction 16 (by decide) with
+  | single m hm => simp [Nat.toDigits_of_lt_base hm,hexStep,inverse hm]
+  | digit m k hk hm ih =>
+    rw [← Nat.toDigits_append_toDigits (by decide) hm hk,Nat.toDigits_of_lt_base hk,
+      List.foldlM_append,ih]
+    simp [hexStep,inverse hk]
+
+/-- The numeric token parser inverts both branches of the actual printer.
+    The whole-document canonical check additionally rules out padding. -/
+private theorem uintLiteral_roundtrip (n : UInt256) :
+    readUint (literal (.uint n)) = some n := by
+  have size : n.toNat < UInt256.size := n.val.isLt
+  have back : UInt256.ofNat n.toNat = n := by simp [UInt256.ofNat,UInt256.toNat]
+  change readUint (uintLiteral n) = _
+  unfold uintLiteral
+  split <;> unfold readUint
+  · rename_i small
+    have short : (Nat.toDigits 10 n.toNat).length ≤ 5 :=
+      (Nat.length_toDigits_le_iff (by decide) (by decide)).mpr (by omega)
+    have digits : (Nat.toDigits 10 n.toNat).all Char.isDigit := by
+      exact List.all_eq_true.mpr fun _ h => Nat.isDigit_of_mem_toDigits (by decide) (by decide) h
+    have num : decimal n.toNat.repr = some n.toNat := by
+      have val := Nat.ofDigitChars_ten_toDigits (n := n.toNat)
+      simp [Nat.ofDigitChars, Nat.mul_comm 10] at val
+      simp [decimal,digits,val,guard]
+    rw [Nat.toList_repr]
+    split
+    · rename_i rest bad
+      rw [bad] at digits
+      contradiction
+    · simp [short,num,small,size,back,guard]
+  · have fits : (Nat.toDigits 16 n.toNat).length ≤ 64 :=
+      (Nat.length_toDigits_le_iff (by decide) (by decide)).mpr size
+    simp [fits,hexDigits_roundtrip,size,back,guard]
+
+-- View bounds are decimal metadata, like the operands of @gas.
+private def readViewWord (s : String) : Option UInt256 := do
+  guard (s.length ≤ 78)
+  let n ← decimal s
+  guard (n < UInt256.size)
+  return .ofNat n
+
 private def readLiteral (s : String) : Option Scalar := do
   if s == "true" then return .boolean true
   if s == "false" then return .boolean false
   if let some bytes := readHex s then return .bytes bytes
-  let n ← decimal s
-  guard (n < UInt256.size)
-  return .uint (UInt256.ofNat n)
+  return .uint (← readUint s)
 
 private def readGroup (read : Parser Expr) (tokens : Tokens) : Option (Expr × Tokens) := do
   if let ")"::tail := tokens then return (.literal .unit, tail)
@@ -439,12 +550,12 @@ private def named (read : Parser Expr) (s : String) (tokens : Tokens) : Option (
   if let some n := readFunc s then
     let (args, tail) ← parens read tokens
     return (.invoke n args, tail)
-  -- Primitive *membership* and arity are checked by the language's fixed
-  -- type checker. The codec enforces a single lexical token per name.
+  -- The grammar and the evaluator use the same primitive vocabulary.
   guard (s == "!" || s.toList.all (fun c => c.isAlphanum || c == '_' || c == '.'))
   let (fields, start) ← match tokens with
     | "<"::rest => separated (atom readField) ">" 4096 rest
     | _ => some ([], tokens)
+  guard ((pureTypes s fields).isSome || (fields.isEmpty && (nativeSignature s).isSome))
   let (args, tail) ← parens read start
   return (.apply s fields args, tail)
 
@@ -452,6 +563,12 @@ private def atomExpr (read body : Parser Expr) : Parser Expr
   | [] => none
   | "{"::rest => block body ("{"::rest)
   | "("::rest => readGroup read rest
+  | "buffer"::"="::rest => do
+    let (value,tail) ← read rest
+    return (.setBuffer value,tail)
+  | "buffer"::rest => some (.buffer,rest)
+  | "view_literal"::"("::p::","::n::")"::rest => do
+    return (.literal (.view (← readViewWord p) (← readViewWord n)),rest)
   | "tuple"::rest => do
     let (args, tail) ← parens read rest
     return (.tuple args, tail)
@@ -519,7 +636,7 @@ private def Statement.wrap (body : Expr) : Statement → Expr
   | .discard value => .seq value body
 
 private def maxDocumentBytes := 8 * 1024 * 1024
-private def maxTokens := 524288
+private def maxTokens := 1048576
 private def maxNesting := 2048
 
 private def statements (read blockBody : Parser Expr) : Nat → List Statement → Parser Expr
@@ -565,7 +682,10 @@ private def decode (text : String) : Option Document := do
     | "@code"::"("::s::")"::tail => some (← readHex s, tail)
     | _ => some ([], rest)
   let (fs, tail) ← declarations 1025 start
-  let (body, []) ← expression maxNesting true tail | none
+  let main := match tail with
+    | "mut"::"buffer"::"="::"hex\"\""::";"::rest => rest
+    | _ => tail
+  let (body, []) ← expression maxNesting true main | none
   return ⟨fs, body, code⟩
 
 /-- This boundary checks the exact spelling of the entire document.

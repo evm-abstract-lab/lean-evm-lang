@@ -1,4 +1,5 @@
 import EvmLang.Primitives
+import EvmSemantics.Machine.MachineState
 import EvmSemantics.Crypto.Keccak256
 
 /-!
@@ -387,6 +388,13 @@ private def builtin (name : String) (fs : List Field) : Option Primitive := do
       | [.reply flag data] => some [.boolean flag,.bytes data]
       | _ => none⟩
     | "freeze" => return byteMap .bytes Scalar.bytes
+    | "buffer.view" => return pairNum .view (fun start count => .view start count)
+    | "overlay" => return ⟨[.bytes,.number,.bytes], [.bytes], fun
+      | [.bytes xs,p,.bytes ys] => do
+        let offset := (← p.numeric).toNat
+        let out := MachineState.writeBytes ⟨xs.toArray⟩ ⟨ys.toArray⟩ offset
+        return [.bytes out.data.toList]
+      | _ => none⟩
     | "with_byte" => return ⟨[.bytes,.number,.number], [.bytes], fun
       | [.bytes xs,p,v] => do
         let byte := UInt8.ofNat (← v.numeric).toNat
@@ -479,6 +487,7 @@ def byteDemand (name : String) (fields : List Field) (args : List Scalar) : Nat 
   bytes + match name, args with
   | "bytes.zeros", [n] | "slice_zero_padded", [_,_,n] =>
     (n.numeric.map UInt256.toNat).getD 0
+  | "overlay", [_,p,.bytes (_::_)] => (p.numeric.map UInt256.toNat).getD 0
   | "exact.zeros", [.length n] | "exact.slice_zero_padded", [_,_,.length n] => n
   | "abi.encode", _ => fields.length * 96
   | "pack_bytes", _ => (fields.map Field.width).sum / 8
