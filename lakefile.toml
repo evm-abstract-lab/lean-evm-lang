@@ -10,7 +10,7 @@ warningAsError = true
 [[require]]
 name = "evm_semantics"
 git = "https://github.com/evm-abstract-lab/evm-semantics"
-rev = "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
+rev = "65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c"
 
 [[lean_lib]]
 name = "EvmLang"

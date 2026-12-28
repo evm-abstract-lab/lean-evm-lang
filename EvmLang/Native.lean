@@ -315,8 +315,8 @@ theorem dispatchPrecompile_eq (s : State) (running : s.isRunning = true)
     · rename_i inactive
       change precompileActive s = false at inactive
       simp [h] at inactive
-  rw [dispatchPrecompile, dif_pos h]
-  simp only [observe, running, h, if_true, List.nil_append, stepF, raw]
+  rw [dispatchPrecompile, dite_eq_left h]
+  simp only [observe, running, h, ite_true, List.nil_append, stepF, raw]
   cases Precompile.runWithConfig s.executionEnv.precompileConfig s.fork
       s.executionEnv.codeAddr s.executionEnv.calldata s.gasAvailable h <;> rfl
 

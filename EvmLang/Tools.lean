@@ -35,7 +35,7 @@ theorem previewFrom_exact {d : Document} {steps m bytes rev result}
     cases h : m.done with
     | true => simpa [h] using ok
     | false =>
-      simp only [h, Bool.false_eq_true, if_false] at ok ⊢
+      simp only [h, Bool.false_eq_true, ite_false] at ok ⊢
       split at ok
       · contradiction
       · cases step : d.step m with
