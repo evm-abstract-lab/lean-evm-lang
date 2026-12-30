@@ -77,7 +77,30 @@ def Piece.text (formal : Bool) : Piece → String
   | .hidden s => if formal then s else ""
   | .enter _ | .leave _ => ""
 
-private abbrev Tape := List Piece
+/-- Joining two already printed subtrees is constant time. Flatten once
+    with an explicit work list; deeply nested bindings do not repeatedly copy
+    the text or positions of their continuation. -/
+private inductive Tape where
+  | chunk (items : List Piece)
+  | pair (left right : Tape)
+
+private instance : Append Tape := ⟨Tape.pair⟩
+
+private def Tape.weight : Tape → Nat
+  | .chunk _ => 1
+  | .pair left right => left.weight+right.weight+1
+
+private def flattenWork : Nat → List Tape → List Piece → List Piece
+  | 0, _, out => out.reverse
+  | _+1, [], out => out.reverse
+  | fuel+1, .chunk items::rest, out => flattenWork fuel rest (items.reverseAux out)
+  | fuel+1, .pair left right::rest, out => flattenWork fuel (left::right::rest) out
+
+private def flatten (t : Tape) := flattenWork t.weight [t] []
+
+private def intercalate (sep : Tape) : List Tape → Tape
+  | [] => .chunk []
+  | h::t => t.foldl (fun acc next => acc ++ sep ++ next) h
 
 private def resultType (ks : List Ty) : Piece :=
   match ks with
@@ -86,23 +109,25 @@ private def resultType (ks : List Ty) : Piece :=
   | [k] => .visible (" -> " ++ kindName k)
   | _ => .visible (" -> (" ++ String.intercalate ", " (ks.map kindName) ++ ")")
 
+private def visibleText (text : String) : Tape := .chunk [.visible text]
+
 private def brace (indent : String) (body : Tape) : Tape :=
-  [.visible ("{\n" ++ indent ++ "    ")] ++ body ++ [.visible ("\n" ++ indent ++ "}")]
+  visibleText ("{\n" ++ indent ++ "    ") ++ body ++ visibleText ("\n" ++ indent ++ "}")
 
 private def infixTape (op : String) (a b : Tape) : Tape :=
-  [.visible "("] ++ a ++ [.visible (" " ++ op ++ " ")] ++ b ++ [.visible ")"]
+  visibleText "(" ++ a ++ visibleText (" " ++ op ++ " ") ++ b ++ visibleText ")"
 
 private def application (op : String) (args : List Tape) : Tape :=
-  [.visible (op ++ "(")] ++ List.intercalate [.visible ", "] args ++ [.visible ")"]
+  visibleText (op ++ "(") ++ intercalate (visibleText ", ") args ++ visibleText ")"
 
 private def primitive (name : String) (fields : List Field) (args : List Tape) : Tape :=
   match fields, args with
   | [], [a, b] => if binary.contains name then infixTape name a b else application name args
   | [], [a] =>
-    if name == "return" || name == "revert" then [.visible (name ++ " ")] ++ a
+    if name == "return" || name == "revert" then visibleText (name ++ " ") ++ a
     else application name args
   | [], [] =>
-    if name == "stop" || name == "invalid" then [.visible name] else application name args
+    if name == "stop" || name == "invalid" then visibleText name else application name args
   | _, _ => application (name ++ layout fields) args
 
 private def bindNames (ns : List (Option Nat)) : String :=
@@ -121,69 +146,88 @@ private def printExpr (path : Path) (parent : String) (single : Bool) (e : Expr)
   let grouped := single && isBlock e
   let indent := if grouped then parent ++ "    " else parent
   let deeper := indent ++ "    "
-  let rest := [.visible (";\n" ++ indent)]
+  let rest := visibleText (";\n" ++ indent)
   let content : Tape := match e with
-    | .literal v => [.visible (literal v)]
-    | .var n => [.visible (localName n)]
+    | .literal v => visibleText (literal v)
+    | .var n => visibleText (localName n)
     | .bind mutable names value body =>
-      [.visible ((if mutable then "mut " else "let ") ++ bindNames names ++ " = ")] ++
-        printExpr (path ++ [0]) indent true value ++ rest ++ printExpr (path ++ [1]) indent false body
+      visibleText ((if mutable then "mut " else "let ") ++ bindNames names ++ " = ") ++
+        printExpr (0::path) indent true value ++ rest ++ printExpr (1::path) indent false body
     | .assign n value =>
-      [.visible (localName n ++ " = ")] ++ printExpr (path ++ [0]) indent true value
+      visibleText (localName n ++ " = ") ++ printExpr (0::path) indent true value
     | .seq a b =>
-      printExpr (path ++ [0]) indent true a ++ rest ++ printExpr (path ++ [1]) indent false b
+      printExpr (0::path) indent true a ++ rest ++ printExpr (1::path) indent false b
     | .tuple xs =>
       let args := printArgs path 0 indent xs
       application (if xs.length < 2 then "tuple" else "") args
     | .branch cond yes no =>
-      [.visible "if "] ++ printExpr (path ++ [0]) indent true cond ++ [.visible " "] ++
-        brace indent (printExpr (path ++ [1]) deeper false yes) ++ [.visible " else "] ++
-        brace indent (printExpr (path ++ [2]) deeper false no)
+      visibleText "if " ++ printExpr (0::path) indent true cond ++ visibleText " " ++
+        brace indent (printExpr (1::path) deeper false yes) ++ visibleText " else " ++
+        brace indent (printExpr (2::path) deeper false no)
     | .andThen a b =>
-      infixTape "&&" (printExpr (path ++ [0]) indent true a) (printExpr (path ++ [1]) indent true b)
+      infixTape "&&" (printExpr (0::path) indent true a) (printExpr (1::path) indent true b)
     | .orElse a b =>
-      infixTape "||" (printExpr (path ++ [0]) indent true a) (printExpr (path ++ [1]) indent true b)
+      infixTape "||" (printExpr (0::path) indent true a) (printExpr (1::path) indent true b)
     | .loop ks body =>
-      [.visible "loop", resultType ks, .visible " "] ++ brace indent (printExpr (path ++ [0]) deeper false body)
+      Tape.chunk [.visible "loop", resultType ks, .visible " "] ++ brace indent (printExpr (0::path) deeper false body)
     | .whileDo cond body =>
-      [.visible "while "] ++ printExpr (path ++ [0]) indent true cond ++
-        [.visible " "] ++ brace indent (printExpr (path ++ [1]) deeper false body)
+      visibleText "while " ++ printExpr (0::path) indent true cond ++
+        visibleText " " ++ brace indent (printExpr (1::path) deeper false body)
     | .forIn i count body =>
-      [.visible ("for " ++ localName i ++ " in 0..<")] ++ printExpr (path ++ [0]) indent true count ++
-        [.visible " "] ++ brace indent (printExpr (path ++ [1]) deeper false body)
-    | .exitLoop value => [.visible "break "] ++ printExpr (path ++ [0]) indent true value
-    | .nextIter => [.visible "continue"]
+      visibleText ("for " ++ localName i ++ " in 0..<") ++ printExpr (0::path) indent true count ++
+        visibleText " " ++ brace indent (printExpr (1::path) deeper false body)
+    | .exitLoop value => visibleText "break " ++ printExpr (0::path) indent true value
+    | .nextIter => visibleText "continue"
     | .builder n initial body =>
-      [.visible ("build_bytes " ++ localName n ++ " = ")] ++ printExpr (path ++ [0]) indent true initial ++
-        [.visible " "] ++ brace indent (printExpr (path ++ [1]) deeper false body)
+      visibleText ("build_bytes " ++ localName n ++ " = ") ++ printExpr (0::path) indent true initial ++
+        visibleText " " ++ brace indent (printExpr (1::path) deeper false body)
     | .apply name fields args => primitive name fields (printArgs path 0 indent args)
     | .invoke n args => application (funName n) (printArgs path 0 indent args)
     | .meter fees body =>
-      [.hidden ("@gas(" ++ String.intercalate ", " (fees.map fee) ++ ") ")] ++
-        printExpr (path ++ [0]) indent true body
-  [.enter path] ++ (if grouped then brace parent content else content) ++ [.leave path]
+      (Tape.chunk [.hidden ("@gas(" ++ String.intercalate ", " (fees.map fee) ++ ") ")]) ++
+        printExpr (0::path) indent true body
+  Tape.chunk [.enter path] ++ (if grouped then brace parent content else content) ++ Tape.chunk [.leave path]
 termination_by structural e
 
 private def printArgs (path : Path) (i : Nat) (indent : String) : List Expr → List Tape
   | [] => []
-  | x::xs => printExpr (path ++ [i]) indent true x :: printArgs path (i+1) indent xs
+  | x::xs => printExpr (i::path) indent true x :: printArgs path (i+1) indent xs
 termination_by structural xs => xs
 end
 
 private def printFunctions (index : Nat) : List Func → Tape
-  | [] => []
+  | [] => .chunk []
   | f::fs =>
     let params := f.params.map fun (n, k) => localName n ++ ": " ++ kindName k
-    [.visible ("fn " ++ funName f.name ++ "(" ++ String.intercalate ", " params ++ ")"),
-      resultType f.result, .visible " "] ++ brace "" (printExpr [index] "    " false f.body) ++
-      [.visible "\n\n"] ++ printFunctions (index+1) fs
+    (Tape.chunk [.visible ("fn " ++ funName f.name ++ "(" ++ String.intercalate ", " params ++ ")"),
+      resultType f.result, .visible " "]) ++ brace "" (printExpr [index] "    " false f.body) ++
+      visibleText "\n\n" ++ printFunctions (index+1) fs
 
-def Document.pieces (d : Document) : List Piece :=
+private def Document.rawPieces (d : Document) : List Piece :=
   let data := if d.code.isEmpty then "" else "@code(" ++ literal (.bytes d.code) ++ ")\n"
-  [.hidden (header ++ "\n" ++ data)] ++ printFunctions 1 d.functions ++ printExpr [0] "" false d.body
+  flatten ((Tape.chunk [.hidden (header ++ "\n" ++ data)]) ++ printFunctions 1 d.functions ++ printExpr [0] "" false d.body)
+
+/-- Children cons onto the reverse path in the traversal. External paths
+    keep their original root-to-leaf order. A text-only caller never has to
+    materialize the full list of ancestor indices at every occurrence. -/
+private def forward : Piece → Piece
+  | .enter p => .enter p.reverse
+  | .leave p => .leave p.reverse
+  | text => text
+
+def Document.pieces (d : Document) : List Piece := d.rawPieces.map forward
 
 def Document.render (d : Document) (formal : Bool) : String :=
-  String.join (d.pieces.map (Piece.text formal))
+  String.join (d.rawPieces.map (Piece.text formal))
+
+theorem Document.render_pieces (d : Document) (formal : Bool) :
+    String.join (d.pieces.map (Piece.text formal)) = d.render formal := by
+  unfold pieces render
+  rw [List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro p _
+  cases p <;> rfl
 
 def Document.pretty (d : Document) := d.render true
 def Document.reading (d : Document) := d.render false
@@ -202,7 +246,7 @@ structure Located where
 /-- Count visible bytes in the selected projection, never reuse offsets
     from the formal document after hiding an attribute. Meter and operand
     spans can coincide in the reading while keeping distinct identities. -/
-private def positions (formal : Bool) (pieces : Tape) : List Span := Id.run do
+private def positions (formal : Bool) (pieces : List Piece) : List Span := Id.run do
   let mut offset := 0
   let mut stack : List Nat := []
   let mut spans : List Span := []
@@ -221,6 +265,16 @@ def Document.located (d : Document) (formal : Bool) : Located :=
 
 @[simp] theorem Document.located_pretty (d : Document) : (d.located true).text = d.pretty := rfl
 @[simp] theorem Document.located_reading (d : Document) : (d.located false).text = d.reading := rfl
+
+/-- Render all exported fields from a shared traversal. Its two projections
+    reuse the same paths and preserve the independent byte offsets. -/
+def Document.projections (d : Document) : Located × Located :=
+  let raw := d.rawPieces
+  let marked := raw.map forward
+  (⟨String.join (raw.map (Piece.text true)),positions true marked⟩,
+   ⟨String.join (raw.map (Piece.text false)),positions false marked⟩)
+
+theorem Document.projections_exact (d : Document) : d.projections = (d.located true,d.located false) := rfl
 
 private abbrev Tokens := List String
 private abbrev Parser (α : Type) := Tokens → Option (α × Tokens)
@@ -394,7 +448,7 @@ private def named (read : Parser Expr) (s : String) (tokens : Tokens) : Option (
   let (args, tail) ← parens read start
   return (.apply s fields args, tail)
 
-private def single (read body : Parser Expr) : Parser Expr
+private def atomExpr (read body : Parser Expr) : Parser Expr
   | [] => none
   | "{"::rest => block body ("{"::rest)
   | "("::rest => readGroup read rest
@@ -406,10 +460,6 @@ private def single (read body : Parser Expr) : Parser Expr
   | "reply_literal"::"("::flag::","::data::")"::rest => do
     guard (flag == "true" || flag == "false")
     return (.literal (.reply (flag == "true") (← readHex data)), rest)
-  | "@gas"::rest => do
-    let (fees, tail) ← parens readFee rest
-    let (value, final) ← read tail
-    return (.meter fees value, final)
   | "if"::rest => do
     let (cond, yesStart) ← read rest
     let (yes, tail) ← block body yesStart
@@ -442,25 +492,56 @@ private def single (read body : Parser Expr) : Parser Expr
       return (.apply name [] [value], tail)
     named read name rest
 
-/-- A semicolon associates to the right. The body of a binding extends to
-    its containing block boundary. In any operand position an explicit
-    block delimits a nested sequence or binding. -/
-private def expression : Nat → Bool → Parser Expr
-  | 0, _, _ | _, _, [] => none
-  | fuel+1, allowSeq, head::rest => do
-    let read := expression fuel false
-    let body := expression fuel true
-    if allowSeq && (head == "let" || head == "mut") then
+/-- Consecutive resource attributes wrap one operand. Preserve each meter
+    and its order without consuming one level of control nesting per fee. -/
+private def meters (read : Parser Expr) : Nat → List (List Fee) → Parser Expr
+  | 0, _, "@gas"::_ => none
+  | fuel+1, pending, "@gas"::rest => do
+    let (fees, tail) ← parens readFee rest
+    meters read fuel (fees::pending) tail
+  | _, pending, tokens => do
+    let (value, tail) ← read tokens
+    return (pending.foldl (fun inner fees => .meter fees inner) value, tail)
+
+private def single (read body : Parser Expr) : Parser Expr :=
+  meters (atomExpr read body) 2048 []
+
+/-- Flat lexical bindings and discarded expressions associate to the right.
+    Record their left sides and rebuild the AST once at the block boundary.
+    A long basic block therefore spends no syntactic nesting fuel on its
+    successive statements. -/
+private inductive Statement where
+  | bind (mutable : Bool) (names : List (Option Nat)) (value : Expr)
+  | discard (value : Expr)
+
+private def Statement.wrap (body : Expr) : Statement → Expr
+  | .bind writable names value => .bind writable names value body
+  | .discard value => .seq value body
+
+private def maxDocumentBytes := 8 * 1024 * 1024
+private def maxTokens := 524288
+private def maxNesting := 2048
+
+private def statements (read blockBody : Parser Expr) : Nat → List Statement → Parser Expr
+  | 0, _, _ => none
+  | fuel+1, pending, head::rest => do
+    if head == "let" || head == "mut" then
       let (names, tail) ← readBinders rest
       let (value, stop) ← read (← expect "=" tail)
-      let (next, final) ← body (← expect ";" stop)
-      return (.bind (head == "mut") names value next, final)
-    let (first, tail) ← single read body (head::rest)
-    if allowSeq then
-      if let ";"::start := tail then
-        let (next, final) ← body start
-        return (.seq first next, final)
-    return (first, tail)
+      let start ← expect ";" stop
+      return ← statements read blockBody fuel (.bind (head == "mut") names value::pending) start
+    let (first, tail) ← single read blockBody (head::rest)
+    if let ";"::start := tail then
+      return ← statements read blockBody fuel (.discard first::pending) start
+    return (pending.foldl Statement.wrap first,tail)
+  | _+1, _, [] => none
+
+private def expression : Nat → Bool → Parser Expr
+  | 0, _, _ => none
+  | fuel+1, allowSeq, tokens =>
+    let read := expression fuel false
+    let body := expression fuel true
+    if allowSeq then statements read body maxTokens [] tokens else single read body tokens
 
 private def readParam : Parser (Nat × Ty)
   | n::":"::ty::rest => return ((← readLocal n, ← readKind ty), rest)
@@ -471,20 +552,20 @@ private def declarations : Nat → Parser (List Func)
   | fuel+1, "fn"::name::rest => do
     let (params, tail) ← parens readParam rest
     let (ks, start) ← readResult tail
-    let (value, stop) ← block (expression 512 true) start
+    let (value, stop) ← block (expression maxNesting true) start
     let (more, final) ← declarations fuel stop
     return (⟨← readFunc name, params, ks, value⟩::more, final)
   | _+1, tokens => some ([], tokens)
 
 private def decode (text : String) : Option Document := do
-  guard (text.utf8ByteSize ≤ 1048576)
+  guard (text.utf8ByteSize ≤ maxDocumentBytes)
   let "evm-lang"::"osaka"::"message"::rest := tokenize text | none
-  guard (rest.length ≤ 65536)
+  guard (rest.length ≤ maxTokens)
   let (code, start) ← match rest with
     | "@code"::"("::s::")"::tail => some (← readHex s, tail)
     | _ => some ([], rest)
   let (fs, tail) ← declarations 1025 start
-  let (body, []) ← expression 512 true tail | none
+  let (body, []) ← expression maxNesting true tail | none
   return ⟨fs, body, code⟩
 
 /-- This boundary checks the exact spelling of the entire document.
