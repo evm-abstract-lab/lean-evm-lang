@@ -1110,7 +1110,7 @@ theorem Document.printChecked_sound {d : Document} {text : String} (h : d.printC
 theorem Document.printChecked_iff {d : Document} {text : String} :
     d.printChecked = some text ↔ parseRaw text = some d := by
   refine ⟨fun ok => (Document.printChecked_sound ok).1, fun ok => ?_⟩
-  simp only [Document.printChecked, canonical ok, ok, if_true]
+  simp only [Document.printChecked, canonical ok, ok, ite_true]
 
 /-- Even when several documents have the same reading, a successfully
     exported formal text always identifies one exact document and reading. -/
