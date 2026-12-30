@@ -160,12 +160,22 @@ private def guarded : High.Document :=
 #guard guarded.printChecked.isSome
 #guard !guarded.pretty.contains (String.ofList (List.replicate 33 ' '))
 
--- Guards omit precisely the unit arm. The inverse parser must reconstruct
--- its position without exchanging the two conditional branches.
-#guard parse "unless true { invalid }" = some
+-- Only the false arm may be implicit. Explicit unit on the true side
+-- must keep both branch positions and its own visible source span.
+private def falseArm : Document :=
   ⟨[], .branch (.literal (.boolean true)) (.literal .unit) (.apply "invalid" [] []), [], .evm64⟩
+private def falseText := "if true {\n  ()\n} else {\n  invalid\n}"
+#guard parse falseText = some falseArm
+#guard falseArm.reading = falseText
+#guard (falseArm.located false).spans.map Span.path = [[0,0],[0,1],[0,2],[0]]
+#guard ((falseArm.located false).spans[1]?).map (fun span => span.past - span.first) = some 2
 #guard parse "if true { invalid }" = some
   ⟨[], .branch (.literal (.boolean true)) (.apply "invalid" [] []) (.literal .unit), [], .evm64⟩
+#guard parse "if !(true) { invalid }" = some
+  ⟨[], .branch (.apply "!" [] [.literal (.boolean true)]) (.apply "invalid" [] []) (.literal .unit), [], .evm64⟩
+#guard (parse "if true {\n  ()\n}").isSome
+#guard (parse "if false {\n  stop\n} else @gas(3) if true {\n  ()\n} else {\n  invalid\n}").isSome
+#guard (parse "unless true { invalid }").isNone
 #guard (parse "unless true { invalid } else {\n  stop\n}").isNone
 
 #guard (parse "return pack_bytes<uint256>(cast<address>(abi.head(0)))").isSome

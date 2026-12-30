@@ -55,4 +55,13 @@ formal file. `Document.reading` is its human-readable projection.
 See [compact programs](LANG.md#compact-programs) for single-use bindings,
 checked error frames, storage header lengths and loop transfers.
 Lock the language commit and the EVM dependency with exported evidence.
-There is no dialect negotiation or compatibility parser.
+
+Conditionals use `if` with an optional `else`. An omitted false arm evaluates
+to unit. To run a block on failure, write `if !(x0) { invalid }`
+when `x0` is a Boolean. An explicit true arm of `()` remains visible when the
+false arm does work.
+
+Files using the previous inverse guard spelling must be checked with their
+original language revision. Regenerate them from the source with the updated
+producer before comparing canonical bytes or offsets. There is no dialect
+negotiation or compatibility parser.

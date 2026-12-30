@@ -209,11 +209,12 @@ return pack_bytes<uint8>(x1)
 - Arguments and operands evaluate left to right. `if` evaluates only the
   selected arm. `&&` and `||` short-circuit. Both arms are statically
   checked. A terminating arm contributes no normal result type.
-  A conditional with an empty passing arm prints as a guard. In
-  `unless condition { ... }` the body runs when the condition is false.
-  In `if condition { ... }` the body runs when it is true. The omitted
-  arm evaluates to unit. Parsing restores both arms at their original
-  positions, including for a metered condition.
+  A single-arm `if condition { ... }` runs its body when the condition
+  is true. The implicit `else` evaluates to `()`. If the true arm is
+  unit and the false arm does work, the canonical text spells out
+  both arms. Negate a Boolean condition with `!(condition)` to run
+  a single arm on failure. In each form the condition runs once,
+  including its resource charges.
 - `while` and zero-based `for` produce `()`. `loop -> T` accepts `break`
   with a value of type `T`, including tuple results such as `(bytes, bool)`.
   Write `break ()` for a unit result. `continue` resumes the nearest loop.
