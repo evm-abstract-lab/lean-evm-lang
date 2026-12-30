@@ -1,4 +1,7 @@
 import EvmLang.Primitives
+import EvmLang.ErrorWindow
+import EvmLang.PackedWindow
+import EvmSemantics.Machine.MachineState
 import EvmSemantics.Crypto.Keccak256
 
 /-!
@@ -29,6 +32,10 @@ reachable precondition, including inside functions.
 * `abi.encode<address, uint256, bytes>(to, n, data)` explicitly names the
   field types. A selector, when present, is a separate byte prefix. The
   strict `abi.decode` and `abi.is_canonical` use the same canonical encoding.
+* `abi.error_words_window(before, p, message, start, count)` reads
+  the requested bytes after constructing Error(string) with padded words.
+  `abi.error_copy_window` writes only the actual message bytes after its
+  header and retains the preceding image in unwritten padding.
 * `reply.success`, `reply.data` and `reply.unpack` project a bound CallResult.
   They depend only on the saved value, even across later calls.
 -/
@@ -319,12 +326,40 @@ private def copy (f : Octets → Nat → Nat → Nat → Option Octets) : Primit
       return [.bytes (← f xs fromPos toPos count)]
     | _ => none⟩
 
+/-- The numerical address view takes the low 160 bits. It does not
+    require canonical ABI padding or assert that the value is an account. -/
+def addressWord (x : UInt256) : UInt256 :=
+  x &&& (0xffffffffffffffffffffffffffffffffffffffff : UInt256)
+
+/-- Decode the legacy Solidity bytes/string length from an already
+    sampled word. This is a total arithmetic operation. Even a malformed
+    even header uses all seven bits of the shifted low byte. -/
+def storageBytesLength (word : UInt256) : UInt256 :=
+  if (UInt256.land word 1).toNat == 0 then UInt256.div (UInt256.land word 255) 2
+  else UInt256.div word 2
+
+/-- EVM word alignment. Addition of 31 wraps before unsigned division.
+    A dynamic byte value also needs a length word, added modulo 2^256. -/
+def ceil32Word (length : UInt256) : UInt256 :=
+  UInt256.mul (UInt256.div (UInt256.add 31 length) 32) 32
+
+def dynamicByteSize (length : UInt256) : UInt256 := UInt256.add 32 (ceil32Word length)
+
 private def cast (f : Field) : Option Primitive := do
   match f with
+  | .address => return unaryNum (fun x => .uint (addressWord x))
   | .uint n | .sint n =>
     guard (0 < n && n ≤ 256)
     return unaryNum (fun x => f.decode x.toNat)
   | _ => none
+
+private def errorWindow (copied : Bool) : Primitive :=
+  ⟨[.bytes,.number,.bytes,.number,.number], [.bytes], fun
+    | [.bytes before,base,.bytes message,start,count] => do
+      let out := ErrorWindow.project copied ⟨before.toArray⟩ (← base.numeric) ⟨message.toArray⟩
+        (← start.numeric).toNat (← count.numeric).toNat
+      return [.bytes out.data.toList]
+    | _ => none⟩
 
 private def builtin (name : String) (fs : List Field) : Option Primitive := do
   match name with
@@ -335,6 +370,19 @@ private def builtin (name : String) (fs : List Field) : Option Primitive := do
   | "cast" =>
     let [f] := fs | none
     cast f
+  | "abi.packed_store" =>
+    guard (PackedWindow.valid fs)
+    return ⟨.bytes :: List.replicate (2 * fs.length) .number, [.bytes], fun
+      | .bytes xs::args => do
+        let out ← PackedWindow.stores ⟨xs.toArray⟩ args.reverse
+        return [.bytes out.data.toList]
+      | _ => none⟩
+  | "abi.packed_window" =>
+    guard (PackedWindow.valid fs)
+    return ⟨[.bytes,.number,.number], [.bytes], fun
+      | [.bytes xs,p,n] => do
+        return [.bytes (PackedWindow.read fs xs (← p.numeric).toNat (← n.numeric).toNat)]
+      | _ => none⟩
   | "abi.encode" =>
     guard (fs.all Abi.valid)
     return ⟨fs.map fieldKind, [.bytes], fun vs => do return [.bytes (← Abi.encode fs vs)]⟩
@@ -387,6 +435,15 @@ private def builtin (name : String) (fs : List Field) : Option Primitive := do
       | [.reply flag data] => some [.boolean flag,.bytes data]
       | _ => none⟩
     | "freeze" => return byteMap .bytes Scalar.bytes
+    | "buffer.view" => return pairNum .view (fun start count => .view start count)
+    | "abi.error_words_window" => return errorWindow false
+    | "abi.error_copy_window" => return errorWindow true
+    | "overlay" => return ⟨[.bytes,.number,.bytes], [.bytes], fun
+      | [.bytes xs,p,.bytes ys] => do
+        let offset := (← p.numeric).toNat
+        let out := MachineState.writeBytes ⟨xs.toArray⟩ ⟨ys.toArray⟩ offset
+        return [.bytes out.data.toList]
+      | _ => none⟩
     | "with_byte" => return ⟨[.bytes,.number,.number], [.bytes], fun
       | [.bytes xs,p,v] => do
         let byte := UInt8.ofNat (← v.numeric).toNat
@@ -432,6 +489,12 @@ private def builtin (name : String) (fs : List Field) : Option Primitive := do
     | "exact.with_bytes" => return ⟨[.bytes,.length,.bytes], [.bytes], fun
       | [.bytes xs,.length p,.bytes ys] => do return [.bytes (← Octets.replace xs p ys)]
       | _ => none⟩
+    | "abi.ceil32" => return unaryNum (fun n => .uint (ceil32Word n))
+    | "abi.dynamic_size" => return unaryNum (fun n => .uint (dynamicByteSize n))
+    | "storage.bytes_length" => return unaryNum (fun word => .uint (storageBytesLength word))
+    | "bool.word" => return ⟨[.boolean], [.number], fun
+      | [.boolean b] => some [.uint (if b then 1 else 0)]
+      | _ => none⟩
     | _ => pureOp (← commonOps.lookup name)
 
 def valueSignature (name : String) (fields : List Field) : Option (List Kind × List Kind) :=
@@ -446,6 +509,20 @@ def valueEval (name : String) (fields : List Field) (args : List Scalar) :
   let vs ← op.eval args
   guard (op.outputs = vs.map ScalarKind)
   return vs
+
+theorem packed_window_value {fields} (valid : PackedWindow.valid fields = true)
+    (xs : Octets) (p n : UInt256) :
+    valueEval "abi.packed_window" fields [.bytes xs,.uint p,.uint n] =
+      some [.bytes (Octets.padded xs p.toNat n.toNat)] := by
+  simp [valueEval, builtin, valid, guard, ScalarKind, Scalar.numeric, PackedWindow.read_exact]
+
+theorem packed_store_value {fields} (valid : PackedWindow.valid fields = true)
+    {base out : ByteArray} {args : List Scalar}
+    (types : args.map ScalarKind = List.replicate (2 * fields.length) .number)
+    (ok : PackedWindow.stores base args.reverse = some out) :
+    valueEval "abi.packed_store" fields (.bytes base.data.toList::args) =
+      some [.bytes out.data.toList] := by
+  simp [valueEval, builtin, valid, guard, ScalarKind, types, ok]
 
 theorem valueEval_typed {name : String} {fields : List Field} {args values : List Scalar}
     (h : valueEval name fields args = some values) :
@@ -477,8 +554,13 @@ def byteDemand (name : String) (fields : List Field) (args : List Scalar) : Nat 
     | .bytes xs | .reply _ xs => xs.length
     | _ => 0).sum
   bytes + match name, args with
+  | "abi.packed_store", _::args => PackedWindow.demand args
+  | "abi.packed_window", [_,_,n] => (n.numeric.map UInt256.toNat).getD 0
   | "bytes.zeros", [n] | "slice_zero_padded", [_,_,n] =>
     (n.numeric.map UInt256.toNat).getD 0
+  | "abi.error_words_window", [_,_,_,_,n] | "abi.error_copy_window", [_,_,_,_,n] =>
+    128 + (n.numeric.map UInt256.toNat).getD 0
+  | "overlay", [_,p,.bytes (_::_)] => (p.numeric.map UInt256.toNat).getD 0
   | "exact.zeros", [.length n] | "exact.slice_zero_padded", [_,_,.length n] => n
   | "abi.encode", _ => fields.length * 96
   | "pack_bytes", _ => (fields.map Field.width).sum / 8

@@ -113,3 +113,71 @@ private def hashZero : UInt256 :=
 #guard match valueEvalWithin 2 "bytes.zeros" [] [.uint 2] with
   | .ok (some [.bytes [0,0]]) => true
   | _ => false
+
+#guard valueEval "cast" [.address] [.uint (.ofNat (2^160 + 7))] = some [.uint 7]
+#guard valueEval "cast" [.address] [.bytes [1]] = none
+
+#guard valueEval "bool.word" [] [.boolean true] = some [.uint 1]
+#guard valueEval "bool.word" [] [.boolean false] = some [.uint 0]
+#guard valueEval "bool.word" [] [.uint 1] = none
+
+-- Copied bytes leave the old padding untouched. A word store zero-fills
+-- the remainder of the last word. In both cases the length ends at 67.
+private def errorTail : List Scalar :=
+  [.bytes (List.replicate 128 0xa5),.uint 0,.bytes [65],.uint 67,.uint 4]
+#guard valueEval "abi.error_copy_window" [] errorTail = some [.bytes [1,65,0xa5,0xa5]]
+#guard valueEval "abi.error_words_window" [] errorTail = some [.bytes [1,65,0,0]]
+
+-- A base of 60 places the ABI offset word on top of the cursor at 64.
+-- Reads outside both the packet and the prior image are zero-padded.
+#guard valueEval "abi.error_copy_window" []
+  [.bytes (List.replicate 64 0 ++ be32 60),.uint 60,.bytes [65],.uint 64,.uint 32] =
+    some [.bytes (be32 32)]
+#guard valueEval "abi.error_words_window" []
+  [.bytes [1,2,3],.uint 128,.bytes [],.uint 2,.uint 4] = some [.bytes [3,0,0,0]]
+
+-- Addresses of different fields wrap independently. Bytes within one
+-- write keep consecutive natural positions, even across the word limit.
+#guard valueEval "abi.error_words_window" []
+  [.bytes [],.uint maxUint,.bytes [65],.uint maxUint,.uint 4] = some [.bytes [8,195,121,160]]
+#guard valueEval "abi.error_words_window" []
+  [.bytes [],.uint maxUint,.bytes [65],.uint 3,.uint 32] = some [.bytes (be32 32)]
+#guard match valueEvalWithin 4096 "abi.error_copy_window" []
+    [.bytes [],.uint 0,.bytes [],.uint 0,.uint maxUint] with
+  | .error n => n ≥ maxUint.toNat
+  | _ => false
+
+-- The second word overlaps the first. Its low, trailing byte survives
+-- even though it lies outside the three-byte logical payload.
+private def packedFields : List Field := [.fixed 1,.uint 16]
+private def packedWrites : List Scalar := [.bytes [9,8], .uint 1, .uint (.ofNat (0xaa * 2^248 + 1)),
+  .uint 2, .uint (.ofNat (0xbbcc * 2^240 + 7))]
+private def packedImage : Octets := [9,0xaa,0xbb,0xcc] ++ List.replicate 29 0 ++ [7]
+
+#guard valueEval "abi.packed_store" packedFields packedWrites == some [.bytes packedImage]
+#guard valueEval "abi.packed_window" packedFields [.bytes packedImage,.uint 1,.uint 3] ==
+  some [.bytes [0xaa,0xbb,0xcc]]
+-- A changed length must read from the actual buffer, including uncovered bytes.
+#guard valueEval "abi.packed_window" packedFields [.bytes packedImage,.uint 32,.uint 4] ==
+  some [.bytes [0,7,0,0]]
+#guard valueEval "abi.packed_window" packedFields [.bytes packedImage,.uint maxUint,.uint 0] ==
+  some [.bytes []]
+#guard valueSignature "abi.packed_window" [.boolean] == none
+#guard valueSignature "abi.packed_store" [.fixed 33] == none
+#guard match valueEvalWithin 64 "abi.packed_store" [.uint 256] [.bytes [],.uint maxUint,.uint 1] with
+  | .error n => n == 2^256 + 31
+  | _ => false
+
+-- The low tag chooses the mask even on noncanonical storage words.
+#guard valueEval "storage.bytes_length" [] [.uint 0x123406] = some [.uint 3]
+#guard valueEval "storage.bytes_length" [] [.uint 0x101] = some [.uint 128]
+#guard valueEval "storage.bytes_length" [] [.uint 0xfe] = some [.uint 127]
+#guard valueEval "storage.bytes_length" [] [.uint maxUint] = some [.uint (.ofNat (2^255-1))]
+#guard valueEval "storage.bytes_length" [] [.bytes [7]] = none
+
+-- Rounding and adding the length word have separate wrap points.
+#guard valueEval "abi.ceil32" [] [.uint 33] = some [.uint 64]
+#guard valueEval "abi.dynamic_size" [] [.uint 33] = some [.uint 96]
+#guard valueEval "abi.dynamic_size" [] [.uint (.ofNat (2^256-32))] = some [.uint 0]
+#guard valueEval "abi.ceil32" [] [.uint maxUint] = some [.uint 0]
+#guard valueEval "abi.dynamic_size" [] [.uint maxUint] = some [.uint 32]

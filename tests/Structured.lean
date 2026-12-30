@@ -17,7 +17,7 @@ private def named : Option Document := do
   let value ← layout.field "middle" (.var 0)
   let changed ← layout.withField "right" (.var 0) value
   return ⟨[],.bind false [some 0] old (.seq (.apply "evm.sstore" [] [slot,changed])
-    (.apply "stop" [] [])),[]⟩
+    (.apply "stop" [] [])),[],.evm64⟩
 
 #guard (named.bind Document.exportText).isSome
 #guard ((named.bind Document.exportText).bind High.parseWhole) == named
@@ -36,6 +36,6 @@ private def env : Input := {
 #guard (High.parseWhole (High.header ++ "\nreturn slice(hex\"01\", 2, 0)")).any
   (fun d => decide ((d.run env 50).status = .stuck))
 
-example : High.parseWhole "evm-lang osaka message\n@gas(2, 2, 0) stop" =
-    some ⟨[],.meter [.fixed 2,.fixed 2,.fixed 0] (.apply "stop" [] []),[]⟩ := by
+example : High.parseWhole "evm-lang osaka message evm64\n@gas(2, 2, 0) stop" =
+    some ⟨[],.meter [.fixed 2,.fixed 2,.fixed 0] (.apply "stop" [] []),[],.evm64⟩ := by
   decide +kernel
