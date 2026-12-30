@@ -207,7 +207,7 @@ private def tupleRange? (path : Path) (xs : List Expr) : Option Tape := do
 
 private def elseIf : Expr → Bool
   | .meter _ e => elseIf e
-  | .branch _ (.literal .unit) _ | .branch _ _ (.literal .unit) => false
+  | .branch _ _ (.literal .unit) => false
   | .branch .. => true
   | _ => false
 
@@ -341,16 +341,14 @@ private def printExpr (path : Path) (parent : String) (single : Bool) (e : Expr)
         let args := printArgs path 0 indent false xs
         application (if xs.length < 2 then "tuple" else "") args
     | .branch cond yes no =>
-      -- A passing guard evaluates to unit. Preserve the omitted child's
-      -- identity at a zero-width span for both source projections.
-      let omitted (i : Nat) := Tape.chunk [.enter (i::path),.leave (i::path)]
+      -- Only the else arm may be implicit. Keep its zero-width
+      -- position in both views, even when the true arm is also unit.
+      let omitted := Tape.chunk [.enter (2::path),.leave (2::path)]
       let condition := printExpr (0::path) indent true cond ++ visibleText " "
-      match yes,no with
-      | .literal .unit,_ =>
-        visibleText "unless " ++ condition ++ omitted 1 ++ arm indent no (printExpr (2::path) deeper false no)
-      | _,.literal .unit =>
-        visibleText "if " ++ condition ++ arm indent yes (printExpr (1::path) deeper false yes) ++ omitted 2
-      | _,_ =>
+      match no with
+      | .literal .unit =>
+        visibleText "if " ++ condition ++ arm indent yes (printExpr (1::path) deeper false yes) ++ omitted
+      | _ =>
         visibleText "if " ++ condition ++ brace indent (printExpr (1::path) deeper false yes) ++
           visibleText " else " ++ (if elseIf no then printExpr (2::path) indent true no
             else brace indent (printExpr (2::path) deeper false no))
@@ -928,10 +926,6 @@ private def atomExpr (read body : Parser Expr) : Parser Expr
       let (no, final) ← if more.head? == some "{" then block body more else read more
       return (.branch cond yes no, final)
     return (.branch cond yes (.literal .unit), tail)
-  | "unless"::rest => do
-    let (cond, start) ← read rest
-    let (no, tail) ← block body start
-    return (.branch cond (.literal .unit) no, tail)
   | "while"::rest => do
     let (cond, tail) ← read rest
     let (code, final) ← block body tail
